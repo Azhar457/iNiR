@@ -125,10 +125,13 @@ power_profiles_wanted() {
 
 # power_profiles_on_bus: the name Quickshell asks for is owned or startable; without gdbus, an installed daemon counts
 power_profiles_on_bus() {
-  command -v gdbus &>/dev/null || { command -v powerprofilesctl &>/dev/null; return; }
+  # prefer the distro's gdbus: Homebrew's cannot reach the system bus
+  local gdbus_bin=/usr/bin/gdbus
+  command -v "$gdbus_bin" &>/dev/null || gdbus_bin=gdbus
+  command -v "$gdbus_bin" &>/dev/null || { command -v powerprofilesctl &>/dev/null; return; }
   local m
   for m in ListNames ListActivatableNames; do
-    gdbus call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method "org.freedesktop.DBus.$m"
+    "$gdbus_bin" call --system --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus --method "org.freedesktop.DBus.$m"
   done 2>/dev/null | grep -q "'org.freedesktop.UPower.PowerProfiles'"
 }
 
