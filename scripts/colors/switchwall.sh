@@ -239,22 +239,33 @@ get_focused_monitor_name() {
 }
 
  resolve_effective_theming_wallpaper() {
+    # jq's `//` treats `false` as absent, so `useMainWallpaper // "true"` turns
+    # an explicit false into the string "true" and `== true` then fails; and an
+    # empty wallpaperPath is truthy, so `// main_path` never falls back. Both
+    # left the resolver returning "" (no wallpaper) whenever a backdrop was
+    # configured without its own image, which silently broke --noswitch mode
+    # changes. Compare booleans directly and treat empty strings as missing.
     jq -r --arg focused_monitor "$(get_focused_monitor_name)" '
+        def nonempty: (type == "string") and (length > 0);
         def monitor_entry: if ((.background.multiMonitor.enable // false) and ($focused_monitor != ""))
             then ((.background.wallpapersByMonitor // []) | map(select(.monitor == $focused_monitor)) | .[0])
             else null end;
         def main_path: (monitor_entry.path // .background.wallpaperPath // "");
         def monitor_backdrop: (monitor_entry.backdropPath // "");
-        def waffle_main: (if (.waffles.background.useMainWallpaper // "true") == true then main_path else (.waffles.background.wallpaperPath // main_path) end);
+        def backdrop_main: (.background.backdrop.useMainWallpaper == null) or (.background.backdrop.useMainWallpaper == true);
+        def backdrop_path: (.background.backdrop.wallpaperPath // "");
+        def waffle_main: (if .waffles.background.useMainWallpaper == false then (.waffles.background.wallpaperPath // main_path) else main_path end);
         if (.appearance.wallpaperTheming.useBackdropForColors // false) then
             if (.panelFamily // "ii") == "waffle" then
-                (if (.waffles.background.backdrop.useMainWallpaper // "true") == true then waffle_main else (.waffles.background.backdrop.wallpaperPath // waffle_main) end)
+                (if .waffles.background.backdrop.useMainWallpaper == false then (.waffles.background.backdrop.wallpaperPath // waffle_main) else waffle_main end)
             else
-                (if monitor_backdrop != "" then monitor_backdrop else (if (.background.backdrop.useMainWallpaper // "true") == true then main_path else (.background.backdrop.wallpaperPath // main_path) end) end)
+                (if (monitor_backdrop | nonempty) then monitor_backdrop
+                 else (if backdrop_main then main_path else (if (backdrop_path | nonempty) then backdrop_path else main_path end) end)
+                 end)
             end
         else
             if (.panelFamily // "ii") == "waffle" then waffle_main else main_path end
-        end // ""
+        end
     ' "$SHELL_CONFIG_FILE" 2>/dev/null || echo ""
  }
 
