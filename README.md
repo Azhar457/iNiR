@@ -62,8 +62,8 @@
 ## Install
 
 ```bash
-git clone https://github.com/snowarch/inir.git
-cd inir
+git clone https://github.com/Azhar457/iNiR.git
+cd iNiR
 ./setup install
 ```
 
