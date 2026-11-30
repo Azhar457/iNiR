@@ -596,7 +596,8 @@ ytdlp_build() {
     aarch64|arm64) asset=yt-dlp_linux_aarch64 ;;
     *) return 1 ;;
   esac
-  compgen -G '/lib/ld-musl-*' >/dev/null && asset="${asset/linux/musllinux}"
+  [[ ! -e /lib/ld-linux-x86-64.so.2 && ! -e /lib64/ld-linux-x86-64.so.2 && ! -e /lib/ld-linux-aarch64.so.1 && ! -e /lib64/ld-linux-aarch64.so.1 ]] \
+    && compgen -G '/lib/ld-musl-*' >/dev/null && asset="${asset/linux/musllinux}"
   printf '%s' "$asset"
 }
 
