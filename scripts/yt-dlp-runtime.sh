@@ -2,14 +2,17 @@
 
 set -u
 
-# iNiR's own yt-dlp first (setup keeps it current: distro packages fall behind YouTube), then the system one
+# iNiR's own yt-dlp first (setup keeps it current: distro packages fall behind YouTube), then the system one.
+# --force-ipv4: this host advertises a global IPv6 address but has no working IPv6 route, so yt-dlp's
+# default address selection hangs on "Downloading webpage" while curl falls back to IPv4. Force IPv4
+# for every yt-dlp call (playback, search, mpv's ytdl_hook) so none of them stall.
 own="${XDG_DATA_HOME:-$HOME/.local/share}/inir/yt-dlp/yt-dlp"
 if [[ -x "$own" ]]; then
-    exec "$own" "$@"
+    exec "$own" --force-ipv4 "$@"
 fi
 
 if command -v yt-dlp >/dev/null 2>&1; then
-    exec yt-dlp "$@"
+    exec yt-dlp --force-ipv4 "$@"
 fi
 
 printf 'iNiR YT Music runtime: yt-dlp is unavailable\n' >&2
