@@ -1486,6 +1486,8 @@ MouseArea {
                             anchors.fill: parent
                             verticalAlignment: Text.AlignVCenter
                             text: loginPasswordField.placeholder
+                            clip: true
+                            elide: Text.ElideRight
                             font: loginPasswordField.font
                             color: GlobalStates.screenUnlockFailed 
                                 ? Appearance.colors.colError 
