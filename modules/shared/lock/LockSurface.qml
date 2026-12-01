@@ -1466,6 +1466,7 @@ MouseArea {
                         
                         echoMode: TextInput.Password
                         inputMethodHints: Qt.ImhSensitiveData
+                        clip: true
                         font.pixelSize: Appearance.font.pixelSize.large
                         font.family: root.editorial ? Appearance.editorial.displayFamily : Appearance.font.family.main
                         color: materialShapeChars ? "transparent"
