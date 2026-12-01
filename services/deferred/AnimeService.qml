@@ -89,6 +89,35 @@ Singleton {
         "monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4,
         "friday": 5, "saturday": 6, "sunday": 7
     })
+
+    // English day -> Indonesian day header (otakudesu /jadwal-rilis/)
+    readonly property var _dayToIndo: ({
+        "monday": "senin", "tuesday": "selasa", "wednesday": "rabu",
+        "thursday": "kamis", "friday": "jumat", "saturday": "sabtu", "sunday": "minggu"
+    })
+
+    // Per-site schedule source registry: a watchSite that matches a host uses its own
+    // scraper instead of AniList. Adding a site = adding one entry here.
+    readonly property var _scheduleSources: ([
+        {
+            host: "otakudesu",
+            fetch: function (targetDay, cacheKey) { root._fetchScheduleOtakudesu(targetDay, cacheKey) }
+        }
+    ])
+
+    // Generic GET for scraping schedule pages (no API). callback(text, error)
+    function _httpGet(url, callback): void {
+        const xhr = new XMLHttpRequest()
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE) {
+                if (xhr.status === 200) callback(xhr.responseText, null)
+                else callback(null, "HTTP " + xhr.status)
+            }
+        }
+        xhr.open("GET", url)
+        xhr.setRequestHeader("User-Agent", "Mozilla/5.0 (X11; Linux x86_64)")
+        xhr.send()
+    }
     
     function _graphql(query, variables, callback) {
         const xhr = new XMLHttpRequest()
@@ -187,6 +216,18 @@ Singleton {
         if (root._deferIfOffline("schedule", day)) {
             if (root._scheduleCache[targetDay]) root.schedule = root._scheduleCache[targetDay]
             return
+        }
+
+        // Per-site adapter: a watchSite that points at a scraper host uses its own
+        // schedule source instead of AniList. Fall through to AniList when no host matches.
+        const watchSite = Config.options?.animeSchedule?.watchSite ?? ""
+        const sources = root._scheduleSources
+        for (let i = 0; i < sources.length; i++) {
+            const source = sources[i]
+            if (watchSite.indexOf(source.host) !== -1) {
+                source.fetch(targetDay, cacheKey)
+                return
+            }
         }
         
         root.loadingSchedule = true
@@ -363,6 +404,67 @@ Singleton {
         })
     }
     
+    // Scrape otakudesu /jadwal-rilis/ and normalize to the AnimeCard shape.
+    // Page is one <div class="kglist321"> with <h2>Hari</h2><ul><li><a> per day.
+    function _fetchScheduleOtakudesu(targetDay, cacheKey): void {
+        root.loadingSchedule = true
+        root.lastError = ""
+        const wantDay = root._dayToIndo[targetDay] ?? targetDay
+        root._httpGet("https://otakudesu.blog/jadwal-rilis/", (html, error) => {
+            root.loadingSchedule = false
+            if (error || !html) {
+                root.lastError = error ?? "Empty response"
+                return
+            }
+            const normalized = root._parseOtakudesuSchedule(html, wantDay)
+            root._scheduleCache[targetDay] = normalized
+            root.schedule = normalized
+            root._updateCache(cacheKey)
+        })
+    }
+
+    // Extract the <ul> after the matching day <h2>, pull <a href>text</a> pairs.
+    function _parseOtakudesuSchedule(html, indoDay): var {
+        const out = []
+        const dayRe = new RegExp("<h2>\\s*" + indoDay + "\\s*</h2>([\\s\\S]*?)(<h2>|</div>)", "i")
+        const m = html.match(dayRe)
+        if (!m) return out
+        const block = m[1]
+        const aRe = /<a\s+href="([^"]+)"[^>]*>([^<]+)<\/a>/gi
+        let a
+        let idx = 0
+        while ((a = aRe.exec(block)) !== null) {
+            const url = a[1]
+            const title = a[2].trim()
+            if (!title) continue
+            out.push({
+                id: "otaku_" + idx,
+                title: title,
+                titleEnglish: title,
+                titleRomaji: title,
+                titleJapanese: "",
+                image: "",
+                imageSmall: "",
+                score: 0,
+                episodes: "?",
+                status: "RELEASING",
+                airing: true,
+                genres: [],
+                studios: [],
+                source: "",
+                type: "TV",
+                season: "",
+                year: "",
+                broadcast: "",
+                airingAt: 0,
+                nextEpisode: 0,
+                url: url
+            })
+            idx++
+        }
+        return out
+    }
+
     function _normalizeAnime(anime) {
         const nextEp = anime.nextAiringEpisode
         let broadcast = ""
