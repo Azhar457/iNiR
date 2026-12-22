@@ -7,6 +7,7 @@ import Quickshell.Io
 import qs.modules.common.functions
 import qs.modules.common.models
 import qs.services
+import "glyph/GlyphArt.js" as Glyphs
 
 Singleton {
     id: root
@@ -34,7 +35,30 @@ Singleton {
         depth: 0 // 2^0 = 1 color
         rescaleSize: 10
     }
-    readonly property color wallpaperDominantColor: wallColorQuant?.colors?.[0] ?? colors.colPrimary
+    readonly property color rawWallpaperDominantColor: wallColorQuant?.colors?.[0] ?? colors.colPrimary
+    readonly property color wallpaperDominantColor: root.glyphPaletteColours.length > 0 ? root.wallpaperAccent : root.rawWallpaperDominantColor
+    // A single low-resolution accent source for families that follow the visible wallpaper.
+    // No framebuffer readback, timer, or palette regeneration for each animated Glyph frame.
+    readonly property var glyphColourOptions: Config.options?.background?.effects?.glyphs ?? ({})
+    readonly property bool glyphFixedPalette: Wallpapers.glyphs
+        && !["source", "theme"].includes(String(root.glyphColourOptions.palette ?? "source"))
+    readonly property bool wallpaperAccentWanted: Wallpapers.glyphs || (Plugins.active === "nihil"
+        && (Config.options?.nihil?.look?.accent ?? "white") === "wallpaper")
+    ColorQuantizer {
+        id: accentQuantizer
+        source: root.wallpaperAccentWanted && !root.glyphFixedPalette ? Wallpapers.shownWallpaperUrl : ""
+        depth: 5
+        rescaleSize: 64
+    }
+    readonly property var wallpaperAccentSamples: Array.from(accentQuantizer.colors ?? []).filter(c => c && c.valid !== false)
+    readonly property var glyphPaletteColours: Wallpapers.glyphs
+        ? Glyphs.wallpaperPalette(root.glyphColourOptions, root.wallpaperAccentSamples) : []
+    readonly property color wallpaperAccent: {
+        if (root.glyphFixedPalette && root.glyphPaletteColours.length === 3) return root.glyphPaletteColours[1]
+        const samples = root.wallpaperAccentSamples
+        const transformed = root.glyphPaletteColours.length === samples.length ? root.glyphPaletteColours : samples
+        return Glyphs.representativeAccent(samples, transformed) ?? root.rawWallpaperDominantColor
+    }
     readonly property QtObject wallpaperBlendedColors: AdaptedMaterialScheme {
         color: ColorUtils.mix(root.wallpaperDominantColor, root.colors.colPrimaryContainer, 0.8) || root.m3colors.m3secondaryContainer
     }
@@ -62,7 +86,11 @@ Singleton {
         : 0
 
     // Global style - centralized style detection (reactive bindings)
-    readonly property string globalStyle: root.styleConfig?.globalStyle ?? "material"
+    // The style as chosen, and the one surfaces are drawn as: Liquid is aurora cut from another glass, so everything
+    // that asks for aurora's layers gets them and only the glass itself asks for liquidEverywhere.
+    readonly property string styleId: root.styleConfig?.globalStyle ?? "material"
+    readonly property string globalStyle: root.styleId === "liquid" ? "aurora" : root.styleId
+    readonly property bool liquidEverywhere: root.styleId === "liquid"
     // Material's island skin (islands bar, island dock and sidebars, search, desktop plates): shared surfaces take it
     // from here, never from the config.
     readonly property var island: root.styleConfig?.island ?? null
@@ -101,36 +129,89 @@ Singleton {
     // Master switches for effects and animations
     property bool effectsEnabled: !Config.options?.performance?.lowPower && !_gameModeDisablesEffects
     property bool animationsEnabled: !_gameModeDisablesAnimations && !(Config.options?.performance?.reduceAnimations ?? false)
-    property bool nativeBlurSupported: false
+    property bool _niriBlurSupported: false
+    property bool _niriBlurEnabled: false
+    readonly property bool familyNativeGlass: Config.family?.glassOpacity !== undefined
+    property bool _umbrielManaged: false
+    property var _umbrielRuleAreas: []
+    readonly property bool umbrielNativeGlass: CompositorService.isUmbriel && familyNativeGlass
+        && _umbrielManaged && _umbrielRuleAreas.length > 0
+        && CompositorConfig.value({ comp: "glass", key: "enabled", fallback: true }) !== false
+    readonly property bool nativeBlurSupported: CompositorService.isRin || CompositorService.isHyprland || _niriBlurSupported
+        || (CompositorService.isUmbriel && familyNativeGlass && _umbrielManaged)
 
+    // Read the same version-matched config probe as iRiS. A disabled
+    // compositor must not leave a translucent tint over an unblurred desktop.
     Process {
-        id: nativeBlurVersionProbe
-        running: CompositorService?.niriNative ?? false
-        command: ["niri", "--version"]
+        id: nativeBlurProbe
+        running: CompositorService.niriNative
+        command: [Quickshell.shellPath("scripts/lib/accel-run"), "niri-config", "get-blur"]
         stdout: StdioCollector {
             onStreamFinished: {
-                const match = text.match(/(\d+)\.(\d+)/)
-                if (!match) {
-                    root.nativeBlurSupported = false
-                    return
+                try {
+                    const state = JSON.parse(text)
+                    root._niriBlurSupported = state.available === true
+                    root._niriBlurEnabled = state.enabled === true
+                } catch (e) {
+                    root._niriBlurSupported = false
+                    root._niriBlurEnabled = false
                 }
-                const major = Number(match[1])
-                const minor = Number(match[2])
-                root.nativeBlurSupported = major > 26 || (major === 26 && minor >= 4)
             }
         }
-        onExited: exitCode => {
-            if (exitCode !== 0)
-                root.nativeBlurSupported = false
+        onExited: code => {
+            if (code !== 0) {
+                root._niriBlurSupported = false
+                root._niriBlurEnabled = false
+            }
+        }
+    }
+    Connections {
+        target: NiriService
+        enabled: CompositorService.niriNative
+        function onConfigLoadFinished(ok: bool): void {
+            if (ok && !nativeBlurProbe.running) nativeBlurProbe.running = true
         }
     }
 
-    // Niri 26.04+ handles this request through ext-background-effect-v1. Only
-    // surfaces that publish a shape-accurate Region may use this global capability.
+    FileView {
+        id: umbrielConfig
+        path: CompositorService.isUmbriel && root.familyNativeGlass
+            ? Directories.configPath + "/umbriel/config.toml" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            root._umbrielManaged = /^# iNiR — Umbriel configuration/m.test(text())
+                && text().includes("umbriel-colors.toml")
+            if (root._umbrielManaged) CompositorConfig.ask()
+        }
+        onLoadFailed: root._umbrielManaged = false
+    }
+    function refreshNativeGlassRules(): void {
+        if (!root._umbrielManaged) return
+        umbrielGlassFile.reload()
+        CompositorConfig.readUmbriel()
+    }
+    FileView {
+        id: umbrielGlassFile
+        path: root._umbrielManaged ? Directories.stateUserPath + "/generated/umbriel-colors.toml" : ""
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: {
+            const match = /^# iNiR native glass areas: (.*)$/m.exec(text())
+            root._umbrielRuleAreas = match ? match[1].trim().split(",").filter(Boolean) : []
+        }
+        onLoadFailed: root._umbrielRuleAreas = []
+    }
+
+    // Region protocols and alpha-rule compositors have different ownership.
+    // Only a confirmed native backend enables the translucent face.
     readonly property bool compositorBlurActive: effectsEnabled
         && (Config.options?.performance?.compositorBlur ?? true)
-        && (CompositorService?.isNiri ?? false)
-        && root.nativeBlurSupported
+        && ((CompositorService.blurRegions && (CompositorService.isRin
+            || (_niriBlurSupported && _niriBlurEnabled) || (CompositorService.isHyprland && NiriService.hyprlandBlur)))
+            || umbrielNativeGlass)
 
     // A surface must name the topology it actually publishes to Niri. This is
     // stronger than a boolean claim: diagnostics can identify the geometry and
@@ -152,33 +233,76 @@ Singleton {
             || topology === root.blurTopology.islandsUnion
     }
 
-    function blurBackendFor(area: string, topology): string {
+    function blurBackendFor(area: string, topology, preference = ""): string {
         if (!effectsEnabled)
             return "off"
         const performance = Config.options?.performance ?? ({})
         const override = performance.blurAreas?.[area] ?? "inherit"
-        const requested = override !== "inherit" ? override : (performance.blurBackend ?? "auto")
         const topologyExact = root.blurTopologyExact(topology)
+        const nativeAvailable = compositorBlurActive && topologyExact
+            && (!CompositorService.isUmbriel || root._umbrielRuleAreas.includes(area))
+        const requested = override !== "inherit" ? override : (performance.blurBackend ?? "auto")
+        // An explicit backend always wins. Auto follows the Liquid recipe, including the compositor's
+        // per-area eligibility; it never silently replaces an explicitly requested compositor with a lens.
+        const liquid = root.liquidEverywhere && area !== "islands"
+        if (liquid && requested === "auto" && !preference)
+            return !LiquidStyle.refracts && nativeAvailable ? "compositor" : "wallpaper"
         if (requested === "off" || requested === "wallpaper")
             return requested
         if (requested === "compositor")
-            return compositorBlurActive && topologyExact ? "compositor" : "wallpaper"
-        // Auto is fidelity-first. Native blur is an explicit backend choice,
-        // never a reason to replace a style-owned wallpaper material.
-        if (area === "islands" || area === "waffle")
+            return nativeAvailable ? "compositor" : "wallpaper"
+        if (preference === "compositor")
+            return nativeAvailable ? "compositor" : "wallpaper"
+        if (preference === "wallpaper")
+            return (CompositorService?.isRin ?? false) && nativeAvailable ? "compositor" : "wallpaper"
+        // Families can opt into native glass on their ordinary surfaces. Other
+        // styles retain their own wallpaper material in Auto.
+        const materialGlass = root.familyNativeGlass
+            && (root.globalStyle === "material" || root.globalStyle === "cards")
+        if (materialGlass && nativeAvailable)
+            return "compositor"
+        // A desktop widget shares the wallpaper's own surface, where a compositor has nothing to blur: each one that
+        // asks for it (its Blur switch) frosts that wallpaper itself.
+        if (materialGlass && area === "widgets")
             return "wallpaper"
-        if (auroraEverywhere || angelEverywhere)
-            return "wallpaper"
-        if (editorialEverywhere && editorial.glassActive)
-            return "wallpaper"
-        if (zzzEverywhere && (root.styleConfig?.zzz?.glass ?? true))
-            return "wallpaper"
-        return "off"
+        const wantsGlass = area === "islands" || area === "waffle" || auroraEverywhere || angelEverywhere
+            || (editorialEverywhere && editorial.glassActive)
+            || (zzzEverywhere && (root.styleConfig?.zzz?.glass ?? true))
+        if (!wantsGlass)
+            return "off"
+        return (CompositorService?.isRin ?? false) && nativeAvailable ? "compositor" : "wallpaper"
     }
 
     function useCompositorBlur(area: string, topology): bool {
         return blurBackendFor(area, topology) === "compositor"
     }
+
+    // A native blur request is invisible behind an opaque plate. Keep the
+    // colour token and only thin the outer material, never the controls or text.
+    function glassTint(color: color, active: bool, opacityPercent: var): color {
+        if (!active) return color
+        const percent = Number(opacityPercent ?? Config.family?.glassOpacity ?? 72)
+        return ColorUtils.applyAlpha(color, Math.min(color.a, Math.max(0.15, Math.min(1, percent / 100))))
+    }
+
+    // The lit hairline of native glass. A compositor region is a binary mask: this antialiased line stands on the step,
+    // so it belongs on drawn edges only, never along the screen's. Styles with a rule of their own keep it.
+    readonly property color glassRim: {
+        if (editorialEverywhere || regaliaEverywhere || cookieEverywhere || zzzEverywhere || inirEverywhere)
+            return colors.colLayer0Border
+        const strength = Math.max(0, Math.min(1, Number(Config.family?.glassEdge ?? 8) / 100))
+        return Qt.rgba(1, 1, 1, m3colors.darkmode ? strength : Math.min(1, strength * 4))
+    }
+    function glassBorder(color: color, active: bool): color {
+        return active ? glassRim : color
+    }
+
+    // State layers: ink over whatever a surface is. A hover with a body of its own (colLayer0Hover) is that surface's
+    // dark tone at full strength, which over glass is a black plate.
+    readonly property color colInkHover: editorialEverywhere ? editorial.controlHover : regaliaEverywhere ? regalia.hoverPlate
+        : ColorUtils.applyAlpha(colors.colOnLayer0, 0.10)
+    readonly property color colInkPressed: editorialEverywhere ? editorial.controlPressed : regaliaEverywhere ? regalia.pressPlate
+        : ColorUtils.applyAlpha(colors.colOnLayer0, 0.20)
 
     // Minimal mode: panels become transparent, no backgrounds, reduced visual weight
     // Components should check this to hide backgrounds/shadows during GameMode
@@ -575,7 +699,7 @@ Singleton {
         property color colPrimary: root.editorialEverywhere ? root.editorial.accent
             : root.regaliaEverywhere ? root.regalia.hardwarePrimary : root.zzzEverywhere ? root.zzz.accent : _glassInk(m3colors.m3primary)
         property color colOnPrimary: root.editorialEverywhere ? root.editorial.accentInk
-            : root.regaliaEverywhere ? root.regalia.hardwarePrimaryInk : root.zzzEverywhere ? root.zzz.onAccent : m3colors.m3onPrimary
+            : root.regaliaEverywhere ? root.regalia.hardwarePrimaryInk : root.zzzEverywhere ? root.zzz.inkOnAccent : m3colors.m3onPrimary
         property color colPrimaryHover: root.editorialEverywhere ? root.editorial.accentHover : root.regaliaEverywhere ? root.regalia.hardwarePrimaryHover : ColorUtils.mix(colors.colPrimary, colLayer1Hover, 0.87)
         property color colPrimaryActive: root.editorialEverywhere ? root.editorial.accentPressed : root.regaliaEverywhere ? root.regalia.hardwarePrimaryActive : ColorUtils.mix(colors.colPrimary, colLayer1Active, 0.7)
         property color colPrimaryContainer: root.editorialEverywhere ? root.editorial.field : root.regaliaEverywhere ? root.regalia.primaryPlate : root.cookieEverywhere ? root.cookie.primaryFace : root.zzzEverywhere ? ColorUtils.mix(root.zzz.bg3, root.zzz.sticker, 0.20) : m3colors.m3primaryContainer
@@ -586,7 +710,7 @@ Singleton {
         property color colSecondary: root.editorialEverywhere ? root.editorial.accent : root.regaliaEverywhere ? root.regalia.hardwareSecondary : root.zzzEverywhere ? root.zzz.secondary : _glassInk(m3colors.m3secondary)
         property color colSecondaryHover: root.regaliaEverywhere ? root.regalia.hardwareSecondaryHover : ColorUtils.mix(colSecondary, colLayer1Hover, 0.85)
         property color colSecondaryActive: root.regaliaEverywhere ? root.regalia.hardwareSecondaryActive : ColorUtils.mix(colSecondary, colLayer1Active, 0.4)
-        property color colOnSecondary: root.editorialEverywhere ? root.editorial.accentInk : root.regaliaEverywhere ? root.regalia.hardwareSecondaryInk : root.zzzEverywhere ? root.zzz.onSecondary : m3colors.m3onSecondary
+        property color colOnSecondary: root.editorialEverywhere ? root.editorial.accentInk : root.regaliaEverywhere ? root.regalia.hardwareSecondaryInk : root.zzzEverywhere ? root.zzz.inkOnSecondary : m3colors.m3onSecondary
         property color colSecondaryContainer: root.editorialEverywhere ? root.editorial.secondaryField : root.regaliaEverywhere ? root.regalia.secondaryPlate : root.cookieEverywhere ? root.cookie.secondaryFace : root.zzzEverywhere ? ColorUtils.mix(root.zzz.bg3, root.zzz.secondary, 0.18) : m3colors.m3secondaryContainer
         property color colSecondaryContainerHover: root.editorialEverywhere ? ColorUtils.mix(root.editorial.secondaryField, root.editorial.ink, 0.94) : root.regaliaEverywhere ? root.regalia.secondaryPlateHover : ColorUtils.mix(colSecondaryContainer, colOnSecondaryContainer, 0.90)
         property color colSecondaryContainerActive: root.editorialEverywhere ? ColorUtils.mix(root.editorial.secondaryField, root.editorial.ink, 0.88) : root.regaliaEverywhere ? root.regalia.secondaryPlateActive : ColorUtils.mix(colSecondaryContainer, colOnSecondaryContainer, 0.54)
@@ -598,7 +722,7 @@ Singleton {
         property color colTertiaryContainer: root.editorialEverywhere ? root.editorial.tertiaryField : root.regaliaEverywhere ? root.regalia.tertiaryPlate : root.cookieEverywhere ? root.cookie.tertiaryFace : root.zzzEverywhere ? ColorUtils.mix(root.zzz.bg3, root.zzz.tertiary, 0.18) : m3colors.m3tertiaryContainer
         property color colTertiaryContainerHover: root.editorialEverywhere ? ColorUtils.mix(root.editorial.tertiaryField, root.editorial.ink, 0.94) : root.regaliaEverywhere ? root.regalia.tertiaryPlateHover : ColorUtils.mix(colTertiaryContainer, colOnTertiaryContainer, 0.90)
         property color colTertiaryContainerActive: root.editorialEverywhere ? ColorUtils.mix(root.editorial.tertiaryField, root.editorial.ink, 0.88) : root.regaliaEverywhere ? root.regalia.tertiaryPlateActive : ColorUtils.mix(colTertiaryContainer, colLayer1Active, 0.54)
-        property color colOnTertiary: root.regaliaEverywhere ? root.regalia.hardwareTertiaryInk : root.zzzEverywhere ? root.zzz.onAccent : m3colors.m3onTertiary
+        property color colOnTertiary: root.regaliaEverywhere ? root.regalia.hardwareTertiaryInk : root.zzzEverywhere ? root.zzz.inkOnAccent : m3colors.m3onTertiary
         property color colOnTertiaryContainer: root.editorialEverywhere ? root.editorial.tertiaryFieldInk : root.regaliaEverywhere ? root.regalia.tertiaryPlateInk : root.cookieEverywhere ? root.cookie.onFace : root.zzzEverywhere ? root.zzz.onColor : m3colors.m3onTertiaryContainer
         // Surface
         property color colBackgroundSurfaceContainer: root.editorialEverywhere ? root.editorial.layer(2) : root.regaliaEverywhere ? root.regalia.bg2 : root.cookieEverywhere ? root.cookie.bg2 : root.zzzEverywhere ? root.zzz.bg2 : ColorUtils.transparentize(m3colors.m3surfaceContainer, root.backgroundTransparency)
@@ -612,7 +736,7 @@ Singleton {
         property color colOnSurfaceVariant: root.editorialEverywhere ? root.editorial.muted : root.regaliaEverywhere ? root.regalia.onMuted : root.cookieEverywhere ? root.cookie.inkMuted : root.zzzEverywhere ? ColorUtils.applyAlpha(root.zzz.onColor, 0.78) : m3colors.m3onSurfaceVariant
         // Misc
         property color colTooltip: root.editorialEverywhere ? root.editorial.ink : root.regaliaEverywhere ? root.regalia.primaryPlate : root.zzzEverywhere ? root.zzz.contrastPlate : m3colors.m3inverseSurface
-        property color colOnTooltip: root.editorialEverywhere ? root.editorial.paperOnInk : root.regaliaEverywhere ? root.regalia.primaryPlateInk : root.zzzEverywhere ? root.zzz.onContrastPlate : m3colors.m3inverseOnSurface
+        property color colOnTooltip: root.editorialEverywhere ? root.editorial.paperOnInk : root.regaliaEverywhere ? root.regalia.primaryPlateInk : root.zzzEverywhere ? root.zzz.inkOnContrastPlate : m3colors.m3inverseOnSurface
         property color colScrim: root.regaliaEverywhere ? root.regalia.scrim : ColorUtils.transparentize(m3colors.m3scrim, 0.5)
         property color colShadow: root.regaliaEverywhere ? root.regalia.shadow
             : (m3colors.transparent ? "transparent" : ColorUtils.transparentize(m3colors.m3shadow, 0.7))
@@ -641,7 +765,7 @@ Singleton {
         property color colWarningContainer: root.regaliaEverywhere ? root.regalia.warningPlate : root.zzzEverywhere
             ? root.zzz.secondary : m3colors.m3tertiaryContainer
         property color colOnWarningContainer: root.regaliaEverywhere ? root.regalia.warningPlateInk : root.zzzEverywhere
-            ? root.zzz.onSecondary : m3colors.m3onTertiaryContainer
+            ? root.zzz.inkOnSecondary : m3colors.m3onTertiaryContainer
     }
 
     editorial: QtObject {
@@ -758,7 +882,7 @@ Singleton {
         property int normal: root.editorialEverywhere ? Math.max(5, Math.round(10 * root.editorial.radiusScale)) : root.regaliaEverywhere ? root.regalia.roundNormal : root.cookieEverywhere ? root.cookie.roundNormal : root.zzzEverywhere ? root.zzz.roundNormal : Math.max(0, Math.round(17 * scale))
         property int large: root.editorialEverywhere ? Math.max(7, Math.round(14 * root.editorial.radiusScale)) : root.regaliaEverywhere ? root.regalia.roundLarge : root.cookieEverywhere ? root.cookie.roundLarge : root.zzzEverywhere ? root.zzz.roundLarge : Math.max(0, Math.round(23 * scale))
         property int verylarge: root.editorialEverywhere ? Math.max(9, Math.round(18 * root.editorial.radiusScale)) : root.regaliaEverywhere ? root.regalia.panelRadius : root.cookieEverywhere ? root.cookie.panelRadius : root.zzzEverywhere ? root.zzz.panelRadius : Math.max(0, Math.round(30 * scale))
-        // M3's extra-large (28): cards and desktop widgets, the plate Lucid gives every widget.
+        // M3's extra-large (28): cards and desktop widgets, the plate every desktop widget sits on.
         property int extralarge: root.editorialEverywhere ? Math.max(9, Math.round(18 * root.editorial.radiusScale)) : root.regaliaEverywhere ? root.regalia.roundLarge : root.cookieEverywhere ? root.cookie.roundLarge : root.zzzEverywhere ? root.zzz.roundLarge : Math.max(0, Math.round(28 * scale))
         property int full: root.zzzEverywhere ? (root.zzz.round ? 9999 : root.zzz.controlRadius) : 9999
         property int screenRounding: large
@@ -826,7 +950,7 @@ Singleton {
             property var numbers: ({
                 "ROND": 100,
             })
-            // Figures in Google Sans Flex round out as they grow (Lucid's display roles): a big reading is soft, a small
+            // Figures in Google Sans Flex round out as they grow (the display roles): a big reading is soft, a small
             // one stays plain, and the optical size snaps to a few stops so each size doesn't build its own glyphs.
             function numbersAt(px: real): var {
                 const stops = [9, 13, 18, 28, 48, 96]
@@ -1041,7 +1165,13 @@ Singleton {
         // Transparency levels — read from Config with revision dependency for live reactivity
         // Config.revision forces re-evaluation when setNestedValue writes (JS bracket notation
         // on nested JsonObjects doesn't trigger QML property notifications)
-        readonly property var _cfg: { Config.revision; return root.styleConfig?.aurora?.transparency ?? null }
+        // Liquid's layers come from its own tint: the glass carries the panel, so what lies on it stays sheer.
+        readonly property var _liquid: {
+            const tint = LiquidStyle.tint
+            return { overlay: 1 - tint, subSurface: 0.5 + 0.4 * (1 - tint), popup: 1 - Math.min(0.92, tint + 0.08),
+                tooltip: 1 - Math.min(0.94, tint + 0.2), layer: 0.4 + 0.4 * (1 - tint) }
+        }
+        readonly property var _cfg: { Config.revision; return root.liquidEverywhere ? _liquid : (root.styleConfig?.aurora?.transparency ?? null) }
         readonly property real overlayTransparentize: (_cfg?.overlay ?? 0.30) * _lightFactor
         // Over Niri's own blur the tint is the one glass lays over its wallpaper copy, so both backends read alike.
         readonly property real compositorOverlayTransparentize: overlayTransparentize
@@ -1058,7 +1188,7 @@ Singleton {
         readonly property bool _tonedBackdrop: root.auroraEverywhere && root.effectsEnabled
         readonly property real backdropContrast: _tonedBackdrop ? (root._auroraLightMode ? -0.45 : -0.4) : 0
         readonly property real backdropBrightness: _tonedBackdrop ? (root._auroraLightMode ? 0.2 : -0.15) : 0
-        readonly property real wallpaperColor: { Config.revision; return Math.max(0, Math.min(1, root.styleConfig?.aurora?.wallpaperColor ?? 0.55)) }
+        readonly property real wallpaperColor: { Config.revision; return root.liquidEverywhere ? 0.85 : Math.max(0, Math.min(1, root.styleConfig?.aurora?.wallpaperColor ?? 0.55)) }
         readonly property real backdropSaturation: wallpaperColor / (1 + backdropContrast) - 1
         // The darkest the pressed backdrop gets (black under it).
         readonly property real backdropFloor: Math.max(0, -0.5 * backdropContrast + backdropBrightness)
@@ -1208,7 +1338,7 @@ Singleton {
         readonly property color colWarningContainer: ColorUtils.transparentize(
             Appearance.zzzEverywhere ? root.zzz.secondary : root.m3colors.m3tertiary, 0.42)
         readonly property color colOnWarningContainer: Appearance.zzzEverywhere
-            ? root.zzz.onSecondary : root.m3colors.m3onTertiaryContainer
+            ? root.zzz.inkOnSecondary : root.m3colors.m3onTertiaryContainer
         readonly property color colInfo: root.m3colors.m3secondary
         
         // ═══════════════════════════════════════════════════════════════
@@ -1624,7 +1754,7 @@ Singleton {
         readonly property color accent: _primarySat > 0.05
             ? ColorUtils.ensureReadable(ColorUtils.adjustSaturation(ColorUtils.colorWithLightness(_srcPrimary, dark ? 0.60 : 0.46), signalRelax), bg4, 4.5)
             : ColorUtils.ensureReadable(ColorUtils.adjustSaturation(_srcPrimary, 1.05), bg4, 4.5)
-        readonly property color onAccent: ColorUtils.ensureReadable(root.m3colors.m3onPrimary, accent, 4.5)
+        readonly property color inkOnAccent: ColorUtils.ensureReadable(root.m3colors.m3onPrimary, accent, 4.5)
         // sticker = the filled/active plate (toggled buttons, active chips). A
         // confident accent at slightly deeper lightness so it reads as "active on"
         // without glare; NOT a muddy accent+ground mix.
@@ -1637,18 +1767,18 @@ Singleton {
             _primarySat > 0.05 ? ColorUtils.adjustSaturation(ColorUtils.colorWithLightness(_srcPrimary, dark ? 0.58 : 0.40), signalRelax)
                               : ColorUtils.adjustSaturation(_srcPrimary, 1.0),
             bg4, 3.0)
-        readonly property color onSticker: ColorUtils.ensureReadable(onAccent, sticker, 4.5)
+        readonly property color inkOnSticker: ColorUtils.ensureReadable(inkOnAccent, sticker, 4.5)
         // Softer accent for LARGE filled areas (slider fills) so a big block of
         // signal colour reads as a calm console state, not a glare.
         readonly property color accentSoft: ColorUtils.adjustSaturation(ColorUtils.colorWithLightness(_srcPrimary, dark ? 0.50 : 0.52), signalRelax)
-        readonly property color onAccentSoft: ColorUtils.ensureReadable(root.m3colors.m3onPrimary, accentSoft, 4.5)
+        readonly property color inkOnAccentSoft: ColorUtils.ensureReadable(root.m3colors.m3onPrimary, accentSoft, 4.5)
         // secondary/tertiary derive from the wallpaper's own m3secondary/m3tertiary.
         readonly property color secondary: ColorUtils.ensureReadable(
             ColorUtils.adjustSaturation(ColorUtils.colorWithLightness(root.m3colors.m3secondary, dark ? 0.62 : 0.44), signalRelax), bg4, 3.0)
         readonly property color tertiary: ColorUtils.ensureReadable(
             ColorUtils.adjustSaturation(ColorUtils.colorWithLightness(root.m3colors.m3tertiary, dark ? 0.60 : 0.46), signalRelax), bg4, 3.0)
-        readonly property color onSecondary: ColorUtils.ensureReadable(onColor, secondary, 4.5)
-        readonly property color onTertiary: ColorUtils.ensureReadable(onColor, tertiary, 4.5)
+        readonly property color inkOnSecondary: ColorUtils.ensureReadable(onColor, secondary, 4.5)
+        readonly property color inkOnTertiary: ColorUtils.ensureReadable(onColor, tertiary, 4.5)
 
         // Comic stroke — a mid tone between text and ground so it stays visible on
         // BOTH dark and light surfaces (a theme-deep outline went invisible on
@@ -1672,11 +1802,11 @@ Singleton {
         // chrome panel (clean separation now the backdrop grid is gone).
         readonly property color tile: Qt.hsla(surfaceHue, surfaceSat * 0.62, dark ? 0.082 : 0.890, 1.0)
         readonly property color contrastPlate: Qt.hsla(surfaceHue, surfaceSat * 0.36, dark ? 0.860 : 0.085, 1.0)
-        readonly property color onContrastPlate: ColorUtils.ensureReadable(onColor, contrastPlate, 4.5)
+        readonly property color inkOnContrastPlate: ColorUtils.ensureReadable(onColor, contrastPlate, 4.5)
         readonly property color chromeStroke: ColorUtils.applyAlpha(onColor, dark ? 0.18 : 0.22)
         readonly property color quietStroke: ColorUtils.applyAlpha(onColor, dark ? 0.24 : 0.30)
         readonly property color signal: accent
-        readonly property color onSignal: onAccent
+        readonly property color inkOnSignal: inkOnAccent
         readonly property color posterWarm: secondary
         readonly property color posterCool: tertiary
 
@@ -1697,8 +1827,8 @@ Singleton {
         // (Names kept for the consumers that reference them; values are generated.)
         readonly property color lemonLime: secondary
         readonly property color pureOrange: accent
-        readonly property color limeInk: onSecondary
-        readonly property color orangeInk: onAccent
+        readonly property color limeInk: inkOnSecondary
+        readonly property color orangeInk: inkOnAccent
         readonly property color limeReadable: ColorUtils.ensureReadable(lemonLime, bg0, 4.5)
         readonly property color orangeReadable: ColorUtils.ensureReadable(pureOrange, bg0, 4.5)
         readonly property color technicalGrid: ColorUtils.transparentize(onColor, dark ? 0.92 : 0.89)
@@ -1934,7 +2064,7 @@ Singleton {
     function toggleDarkMode(): void {
         const newMode = !root.m3colors.darkmode
         if (ThemeService.isAutoTheme) {
-            // The same path as every other switch: mode passed explicitly, iRiS scheme kept in step.
+            // The same persisted choice and generation queue as every other switch.
             MaterialThemeLoader.setDarkMode(newMode)
         } else {
             Config.setNestedValue("appearance.customTheme.darkmode", newMode)

@@ -4,7 +4,7 @@ By default the shell and the apps you switch on take their colours from your wal
 
 ## Colours from the wallpaper
 
-- **Settings › Quick › Wallpaper & Colors** has **Light** and **Dark** buttons, and **Wallpaper color strength (%)**, which sets how vivid the accents are.
+- **Settings › Home › Wallpaper & Colors** has **Light** and **Dark** buttons, and **Wallpaper color strength (%)**, which sets how vivid the accents are.
 - **Settings › Themes › Colors › Scheme Variant** sets how the palette is built: Auto (the default), Content, Expressive, Fidelity, Fruit Salad, Monochrome, Neutral, Rainbow or Tonal Spot.
 - **Colour family**: **Around the accent** keeps the second and third colours close to the accent. **As generated** uses the scheme's own colours.
 - **Auto light/dark from wallpaper** picks light or dark from each wallpaper's brightness. Pressing Light or Dark by hand turns it off.
@@ -58,6 +58,8 @@ Turning Chrome or Firefox off gives their colours back.
 **Match the shell** makes the shell take the theme's accent, highlight and material too. It shows once a colour theme is picked.
 
 The colour theme itself, **Softer colours** and **A theme for each** (one by day, one at night) are in **iRiS Settings › Style**, in its Colour band. Which apps and terminals follow along is **iRiS Settings › Style › App colours**.
+
+With automatic colours and the dark Black material, apps normally get a softer background. Turn on **Pure black in apps** under **App colours** for exact black. This switch appears when apps follow the material and the active Design leaves the surface colour to iRiS.
 
 ## Waffle
 

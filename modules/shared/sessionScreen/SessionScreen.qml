@@ -11,7 +11,6 @@ import Qt5Compat.GraphicalEffects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
-import Quickshell.Hyprland
 
 Scope {
     id: root
@@ -19,21 +18,7 @@ Scope {
     readonly property bool editorial: Appearance.editorialEverywhere
     Component.onCompleted: if (GlobalStates.sessionOpen)
         Qt.callLater(() => { root._presentedOpen = GlobalStates.sessionOpen })
-    property var focusedScreen: {
-        if (CompositorService.isNiri && typeof NiriService !== "undefined" && NiriService.currentOutput) {
-            const name = NiriService.currentOutput;
-            const matchNiri = Quickshell.screens.find(s => s && s.name === name);
-            if (matchNiri)
-                return matchNiri;
-        }
-        if (Hyprland.focusedMonitor && Hyprland.focusedMonitor.name) {
-            const name = Hyprland.focusedMonitor.name;
-            const matchHypr = Quickshell.screens.find(s => s && s.name === name);
-            if (matchHypr)
-                return matchHypr;
-        }
-        return GlobalStates.primaryScreen;
-    }
+    readonly property var focusedScreen: GlobalStates.focusedScreen
     readonly property bool packageManagerRunning: SessionWarnings.packageManagerRunning
     readonly property bool downloadRunning: SessionWarnings.downloadRunning
 
@@ -121,7 +106,7 @@ Scope {
             exclusionMode: ExclusionMode.Ignore
             WlrLayershell.namespace: "quickshell:session"
             WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+            WlrLayershell.keyboardFocus: PolkitService.active ? WlrKeyboardFocus.None : visible ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
             color: "transparent"
 
             anchors {
@@ -418,7 +403,7 @@ Scope {
                     visible: active
                     sourceComponent: DescriptionLabel {
                         text: Translation.tr("Your package manager is running")
-                        textColor: Appearance.zzzEverywhere ? Appearance.zzz.onSecondary : Appearance.colors.colOnErrorContainer
+                        textColor: Appearance.zzzEverywhere ? Appearance.zzz.inkOnSecondary : Appearance.colors.colOnErrorContainer
                         color: Appearance.zzzEverywhere ? Appearance.zzz.secondary : Appearance.colors.colErrorContainer
                         Behavior on color {
                             enabled: Appearance.animationsEnabled
@@ -431,7 +416,7 @@ Scope {
                     visible: active
                     sourceComponent: DescriptionLabel {
                         text: Translation.tr("There might be a download in progress")
-                        textColor: Appearance.zzzEverywhere ? Appearance.zzz.onSecondary : Appearance.colors.colOnErrorContainer
+                        textColor: Appearance.zzzEverywhere ? Appearance.zzz.inkOnSecondary : Appearance.colors.colOnErrorContainer
                         color: Appearance.zzzEverywhere ? Appearance.zzz.secondary : Appearance.colors.colErrorContainer
                         Behavior on color {
                             enabled: Appearance.animationsEnabled

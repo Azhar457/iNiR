@@ -45,8 +45,10 @@ Singleton {
         }
     })
 
+    // `inir TARGET FUNCTION ARGS...` on this shell (ShellExec.ipc).
     function runLauncher(args): void {
-        Quickshell.execDetached([Quickshell.shellPath("scripts/inir")].concat(args ?? []))
+        const words = Array.from(args ?? []).map(String)
+        if (words.length >= 2) ShellExec.ipc(words[0], words[1], words.slice(2))
     }
 
     function applyGlobalStyle(styleId: string): void {
@@ -301,7 +303,7 @@ Singleton {
             category: "appearance",
             keywords: ["accent", "color", "tint", "hue"],
             execute: args => {
-                Quickshell.execDetached([Directories.wallpaperSwitchScriptPath, "--noswitch", "--color", ...(args !== '' ? [`${args}`] : [])])
+                Quickshell.execDetached([...Directories.wallpaperSwitchCommand, "--noswitch", "--color", ...(args !== '' ? [`${args}`] : [])])
             }
         },
         {
@@ -336,7 +338,7 @@ Singleton {
             category: "appearance",
             keywords: ["wallpaper", "random", "konachan"],
             execute: () => {
-                Quickshell.execDetached([Quickshell.shellPath("scripts/colors/random/random_konachan_wall.sh")])
+                Quickshell.execDetached([Directories.inir, "wallpaper", "random", "konachan"])
             }
         },
         {
@@ -365,6 +367,15 @@ Singleton {
             category: "appearance",
             keywords: ["style", "aurora", "theme", "blur"],
             execute: () => { root.applyGlobalStyle("aurora") }
+        },
+        {
+            id: "style-liquid",
+            name: Translation.tr("Style: Liquid"),
+            description: Translation.tr("Switch to Liquid style"),
+            icon: "diamond",
+            category: "appearance",
+            keywords: ["style", "liquid", "theme", "glass", "refraction", "lens"],
+            execute: () => { root.applyGlobalStyle("liquid") }
         },
         {
             id: "style-inir",
@@ -452,9 +463,9 @@ Singleton {
             description: Translation.tr("Start or stop fullscreen recording with the configured audio profile"),
             icon: "videocam",
             category: "tools",
-            keywords: ["record", "screen", "video", "capture", "wf-recorder", "audio", "microphone", "mic"],
+            keywords: ["record", "screen", "video", "capture", "gpu-screen-recorder", "audio", "microphone", "mic"],
             execute: () => {
-                const args = ["bash", Directories.recordScriptPath]
+                const args = Directories.recordCommand.slice()
                 if (RecorderStatus.isRecording)
                     args.push("--stop")
                 else
@@ -602,6 +613,17 @@ Singleton {
             keywords: ["previous", "back", "track", "media", "rewind"],
             execute: () => {
                 root.runLauncher(["mpris", "previous"])
+            }
+        },
+        {
+            id: "media-switch-player",
+            name: Translation.tr("Switch Player"),
+            description: Translation.tr("Switch to the next media player"),
+            icon: "swap_horiz",
+            category: "media",
+            keywords: ["player", "switch", "source", "media", "music", "mpris"],
+            execute: () => {
+                MprisController.stepPlayer(1)
             }
         },
         {
@@ -836,7 +858,7 @@ Singleton {
             description: Translation.tr("Install Package"),
             icon: "download",
             category: "system",
-            keywords: ["install", "package", "yay", "paru", "pacman", "xbps", "aur", "setup"],
+            keywords: ["install", "package", "yay", "paru", "pacman", "xbps", "moss", "aur", "setup"],
             execute: args => {
                 if (!args || args.trim() === "") {
                     Quickshell.execDetached(["notify-send", Translation.tr("Install Package"),
@@ -854,7 +876,7 @@ Singleton {
             description: Translation.tr("Remove Package"),
             icon: "delete",
             category: "system",
-            keywords: ["remove", "uninstall", "package", "pacman", "xbps"],
+            keywords: ["remove", "uninstall", "package", "pacman", "xbps", "moss"],
             execute: args => {
                 if (!args || args.trim() === "") {
                     Quickshell.execDetached(["notify-send", Translation.tr("Remove Package"),
@@ -872,7 +894,7 @@ Singleton {
             description: Translation.tr("Run a full system update"),
             icon: "system_update_alt",
             category: "system",
-            keywords: ["update", "upgrade", "system", "pacman", "yay", "paru", "dnf", "apt", "xbps"],
+            keywords: ["update", "upgrade", "system", "pacman", "yay", "paru", "dnf", "apt", "xbps", "moss"],
             execute: () => { PackageSearch.updateSystem() }
         },
     ]

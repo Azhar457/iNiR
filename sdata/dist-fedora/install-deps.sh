@@ -47,7 +47,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
     [flock]="util-linux" [wlsunset]="wlsunset" [easyeffects]="easyeffects"
     [cava]="cava" [qalc]="qalculate" [yt-dlp]="yt-dlp"
     [socat]="socat" [brightnessctl]="brightnessctl" [slurp]="slurp"
-    [wf-recorder]="wf-recorder" [ffmpeg]="ffmpeg" [swappy]="swappy"
+    [gpu-screen-recorder]="gpu-screen-recorder" [ffmpeg]="ffmpeg" [swappy]="swappy"
     [tesseract]="tesseract" [blueman-manager]="blueman" [kwriteconfig6]="kf6-kconfig"
     [ddcutil]="ddcutil" [nm-connection-editor]="nm-connection-editor"
     [xdg-settings]="xdg-utils" [mpv]="mpv" [swaylock]="swaylock"
@@ -57,7 +57,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
     [ocr-jpn-vert]="tesseract-langpack-jpn_vert"
     [ocr-chi-sim]="tesseract-langpack-chi_sim" [ocr-chi-sim-vert]="tesseract-langpack-chi_sim_vert"
     [ocr-chi-tra]="tesseract-langpack-chi_tra" [ocr-chi-tra-vert]="tesseract-langpack-chi_tra_vert"
-    [plasma-integration]="plasma-integration" [font-noto-color-emoji]="google-noto-color-emoji-fonts"
+    [plasma-integration]="plasma-integration" [kde-cli-tools]="kde-cli-tools" [font-noto-color-emoji]="google-noto-color-emoji-fonts"
   )
 
   _fed_installflags="--skip-unavailable"
@@ -70,7 +70,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
 
   for cmd in "${_fed_miss_cmds[@]}"; do
     case "$cmd" in
-      awww|awww-daemon|gowall|hyprpicker|missioncenter|songrec)
+      awww|awww-daemon|gowall|hyprpicker|missioncenter|songrec|gpu-screen-recorder)
         [[ " ${_fed_special_cmds[*]} " == *" ${cmd} "* ]] || _fed_special_cmds+=("$cmd")
         ;;
       checkupdates|go)
@@ -127,6 +127,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
       hyprpicker) install_hyprpicker_fedora || _fed_unresolved+=("hyprpicker") ;;
       missioncenter) install_missioncenter_fedora || _fed_unresolved+=("missioncenter") ;;
       songrec) install_songrec_fedora || _fed_unresolved+=("songrec") ;;
+      gpu-screen-recorder) provider_gpu-screen-recorder || _fed_unresolved+=("gpu-screen-recorder") ;;
     esac
   done
 
@@ -321,7 +322,6 @@ FEDORA_SCREENCAPTURE_PKGS=(
   grim
   slurp
   swappy
-  wf-recorder
   ImageMagick
   tesseract
   tesseract-langpack-eng
@@ -340,6 +340,8 @@ FEDORA_FONT_PKGS=(
   fontconfig
   # KDE platform theme: Qt apps follow the shell colors (doctor checks for it).
   plasma-integration
+  # keditfiletype: the Open With dialogs of KDE apps (doctor checks for it).
+  kde-cli-tools
   dejavu-fonts-all
   liberation-fonts
   google-noto-color-emoji-fonts
@@ -393,7 +395,7 @@ for pkg in "${FEDORA_REPO_PKGS[@]}"; do
   fi
 done
 
-dnf_pkgs_available_batch FEDORA_INSTALLABLE_PKGS FEDORA_REPO_FALLBACK_PKGS "${_regular_pkgs[@]}" "${_quickshell_pkgs[@]}"
+dnf_pkgs_available_batch FEDORA_INSTALLABLE_PKGS FEDORA_REPO_FALLBACK_PKGS "${_regular_pkgs[@]}" "${_quickshell_pkgs[@]}" || return $?
 
 if [[ ${#FEDORA_INSTALLABLE_PKGS[@]} -gt 0 ]]; then
   log_info "Installing ${#FEDORA_INSTALLABLE_PKGS[@]} packages from Fedora/RPM Fusion repositories..."
@@ -445,6 +447,10 @@ if ! install_missioncenter_fedora; then
 fi
 if ${INSTALL_AUDIO:-true} && ! install_songrec_fedora; then
   log_warning "songrec is still missing — music recognition will be unavailable"
+fi
+
+if ${INSTALL_SCREENCAPTURE:-true}; then
+  provider_gpu-screen-recorder || log_warning "GPU Screen Recorder unavailable; screen recording stays off"
 fi
 
 provider_darkly

@@ -2,7 +2,6 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import qs
 import qs.modules.common
@@ -50,8 +49,9 @@ Scope {
 
     function _openOnFocusedMonitor(surface: string,
             launcherMode: string): void {
-        // Umbriel's focused output is already in the model; Niri's is asked for (the model lags a pointer move).
-        if (CompositorService.isUmbriel) {
+        // Umbriel's, Rin's and Hyprland's focused output is already in the model; Niri's is asked for (the model lags a
+        // pointer move).
+        if (CompositorService.isNiri && !CompositorService.niriNative) {
             root._openResolvedSurface(surface, NiriService.currentOutput || root.defaultMonitorName, launcherMode)
             return
         }
@@ -93,6 +93,7 @@ Scope {
     }
 
     function toggle(): void {
+        if (Wallhaven.browser) { Wallhaven.browser.dismiss(); return }
         if (GlobalStates.wallpaperLauncherOpen) {
             GlobalStates.wallpaperLauncherOpen = false
             return
@@ -191,6 +192,7 @@ Scope {
         }
         /// Close wallpaper selector
         function close(): void {
+            Wallhaven.browser?.dismiss()
             GlobalStates.wallpaperSelectorOpen = false
             GlobalStates.wallpaperLauncherOpen = false
             GlobalStates.coverflowSelectorOpen = false
@@ -234,12 +236,13 @@ Scope {
         function preview(path: string): void { Wallpapers.previewWallpaper(path, "") }
         /// Drop the preview and go back to the applied wallpaper
         function cancelPreview(): void { Wallpapers.cancelWallpaperPreview() }
-        /// Open the picker on a source — `library`, `favorites`, `wallhaven`, `konachan`, `yandere` or `live` (anime
-        /// live wallpapers) — with a search, a folder to open (`~/Videos`), or `-` for none. Sources are an iRiS
-        /// feature; other families just open the picker
+        /// Open the wider gallery of pictures and live wallpapers. Choose a source or pass `-` for Wallhaven.
+        function online(source: string): void { Wallhaven.openBrowser(source === "-" || !source ? "wallhaven" : source, "", root.focusedMonitorName) }
+        /// Open the picker on `library`, `favorites`, `wallhaven`, `commons`, `konachan`, `yandere`, `live`, `moewalls`, `lw4f`, `safebooru`, `danbooru`, `desktophut`, `sakuga` or `commonsvideo`, with a search or a folder. Pass `-` for no search.
         function browse(source: string, query: string): void {
-            GlobalStates.wallpaperSelectorSource = ["library", "favorites", "wallhaven", "konachan", "yandere", "live"].includes(source) ? source : "library"
+            // The search first: an open picker takes the request the moment the source changes.
             GlobalStates.wallpaperSelectorQuery = query === "-" ? "" : query
+            GlobalStates.wallpaperSelectorSource = ["library", "favorites", "live", ...Wallhaven.wallpaperProviderIds].includes(source) ? source : "library"
             if (GlobalStates.wallpaperSelectorOpen) return
             if (!GlobalStates.wallpaperLauncherOpen && !GlobalStates.coverflowSelectorOpen)
                 root.toggle()
@@ -309,14 +312,5 @@ Scope {
         }
         /// Close coverflow selector
         function close(): void { GlobalStates.coverflowSelectorOpen = false }
-    }
-
-    Loader {
-        active: CompositorService.isHyprland
-        sourceComponent: Item {
-            GlobalShortcut { name: "wallpaperSelectorToggle"; description: "Toggle wallpaper selector"; onPressed: root.toggle() }
-            GlobalShortcut { name: "wallpaperSelectorRandom"; description: "Select random wallpaper in current folder"; onPressed: Wallpapers.randomFromCurrentFolder() }
-            GlobalShortcut { name: "coverflowSelectorToggle"; description: "Toggle coverflow wallpaper selector"; onPressed: root.toggleCoverflow() }
-        }
     }
 }

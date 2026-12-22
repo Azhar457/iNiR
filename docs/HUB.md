@@ -2,7 +2,7 @@
 
 The Hub has widgets, colour themes, iRiS themes and web apps made by people who use iNiR. You install them with one click and remove them just as cleanly. The catalogue lives in [snowarch/inir-hub](https://github.com/snowarch/inir-hub), and anyone can add to it with a pull request.
 
-The three families come from the Hub too. Setup installs them and `inir update` keeps them current, so this page is
+The four families come from the Hub too. Setup installs them and `inir update` keeps them current, so this page is
 about the extras.
 
 ## Open the Hub
@@ -10,6 +10,7 @@ about the extras.
 - Material: **Settings › Hub**
 - Waffle: **Waffle Settings › Hub**
 - iRiS: **iRiS Settings › Community Hub**, in the footer under the list
+- NiHiL: **NiHiL Settings › Hub**
 
 ## Find things
 
@@ -75,7 +76,26 @@ have it, its page says why and **Remove** takes it off. **Report** on any item's
 
 The official catalogue is always read. To add another, use **Sources** at the bottom of the Hub page and paste the address of an `index.json`, or a folder that has one. If two sources list the same item, the first one wins.
 
+On iNiR's `main` the Hub is the published catalogue. A checkout on `prerelease` (`inir channel prerelease`) also reads the hub's `prerelease`, so
+`inir update` brings the newest families, Designs and widgets with the newest base. Going back to `main` takes the
+published ones again.
+
 The catalogue refreshes about every six hours. Offline, the Hub shows the last list it got.
+
+## Review an update
+
+When an installed item requests additional declared permissions or new network destinations, open its detail and
+select **Approve update** after reviewing the version and requested access. Older installations may not have
+recorded their previous permissions; an update requesting access must be reviewed in that case too.
+An approval applies only to the exact version and package reviewed. If the offered package changes, review it again.
+
+**Update all** leaves items requiring review or an unavailable source untouched and updates the remaining eligible
+items. A base update that cannot safely replace a required plugin stops before switching the runtime.
+A removed catalogue entry is not permission to remove its installed copy. The Hub's declarations and checks are
+not a runtime sandbox.
+
+From a terminal, `inir hub info ID` reports the pending review and the candidate-specific token;
+`inir hub update ID --accept-reach TOKEN` approves that candidate. A normal update never grants this approval.
 
 ## Make something
 

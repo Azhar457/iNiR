@@ -6,6 +6,7 @@ import qs.modules.common
 import qs.modules.common.models
 import qs.modules.common.widgets
 import qs.modules.common.functions
+import qs.modules.common.glyph
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -453,14 +454,14 @@ Item {
         focus: false
 
         highlightRangeMode: ListView.StrictlyEnforceRange
-        preferredHighlightBegin: (width - root.expandedCardWidth) / 2
-        preferredHighlightEnd: (width + root.expandedCardWidth) / 2
+        preferredHighlightBegin: Math.round((width - root.expandedCardWidth) / 2)
+        preferredHighlightEnd: preferredHighlightBegin + root.expandedCardWidth
         highlightMoveDuration: root._suppressHighlightAnim ? 0
             : (root._rapidNavigation ? Appearance.animation.elementMoveFast.duration
                                      : Appearance.animation.elementResize.duration)
         highlightFollowsCurrentItem: true
-        header: Item { width: (skewView.width - root.expandedCardWidth) / 2; height: 1 }
-        footer: Item { width: (skewView.width - root.expandedCardWidth) / 2; height: 1 }
+        header: Item { width: Math.round((skewView.width - root.expandedCardWidth) / 2); height: 1 }
+        footer: Item { width: Math.round((skewView.width - root.expandedCardWidth) / 2); height: 1 }
 
         boundsBehavior: Flickable.StopAtBounds
         model: root.imageCount
@@ -607,6 +608,7 @@ Item {
                 anchors.fill: parent
 
                 ThumbnailImage {
+                    id: picture
                     visible: delegateItem.filePath.length > 0 && delegateItem.mediaKind !== "video"
                     anchors.fill: parent
                     fillMode: Image.PreserveAspectCrop
@@ -621,6 +623,13 @@ Item {
                     mipmap: true
                     sourceSize.width: delegateItem._sourceW
                     sourceSize.height: delegateItem._sourceH
+                }
+                GlyphField {
+                    surface: "gallery"
+                    anchors.fill: parent
+                    source: picture
+                    tracker: delegateItem
+                    active: picture.visible && delegateItem.isCurrent
                 }
 
                 // Video first frame
@@ -637,7 +646,7 @@ Item {
                     source: {
                         if (!visible) return ""
                         const ff = Wallpapers.videoFirstFrames[delegateItem.filePath]
-                        return ff ? (ff.startsWith("file://") ? ff : "file://" + ff) : ""
+                        return ff ? FileUtils.fileUrl(ff) : ""
                     }
                     Component.onCompleted: {
                         if (delegateItem.mediaKind === "video")

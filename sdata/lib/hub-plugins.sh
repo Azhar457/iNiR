@@ -3,74 +3,38 @@
 # update bring the ones this person has, fetched before anything is synced (a miss stops with the old runtime
 # untouched) and installed right after the sync, before the shell restarts.
 
-_hub() {
-    local cli="${INIR_CLI:-${XDG_DATA_HOME:-$HOME/.local/share}/inir/cli/inir}"
-    [[ -x "$cli" ]] || return 127
-    # the running shell is the old one until the restart: nothing to tell it yet
-    INIR_HUB_FROM_SHELL=1 "$cli" hub "$@"
+_hub_native() {
+    INIR_HUB_FROM_SHELL=1 INIR_HUB_CANDIDATE_BASE=1 INIR_REPO_ROOT="${REPO_ROOT:-}" \
+        inir_native_cli hub-plugins "$@"
 }
 
-# Why a hub call failed, in the inir command's own words, on stderr: "tries again once online" alone left a tester
-# with a working connection and nothing to go on (11-03).
-_hub_why() {
-    local errors="$1" json="${2:-}" why
-    why="$(jq -r '[.sources[]? | .error // empty | select(. != "")] | join("; ")' <<<"$json" 2>/dev/null)"
-    [[ -n "$why" ]] || why="$(head -c 600 "$errors" 2>/dev/null)"
-    [[ -n "$why" ]] || why="the hub catalogue came back empty"
-    printf '  %s\n' "$why" >&2
-}
-
-# _hub_worn RUNTIME: the plugin ids the person's config wears. A family names in its plugin.json `wears` the config
-# keys whose value is a plugin of the hub (iRiS: the Design it wears); the base reads them and never names one.
-_hub_worn() {
-    local runtime="$1" config="" candidate key
-    for candidate in "${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json" "${XDG_CONFIG_HOME:-$HOME/.config}/inir/config.json"; do
-        [[ -f "$candidate" ]] && { config="$candidate"; break; }
-    done
-    [[ -n "$config" ]] || return 0
-    jq -r '.wears[]? | strings' "$runtime"/modules/*/plugin.json 2>/dev/null | sort -u | while read -r key; do
-        jq -r --arg key "$key" 'getpath($key | split(".")) // empty | strings' "$config" 2>/dev/null
-    done
-}
-
-# hub_plugins_needed RUNTIME TREE [all-families]: one id per line, fails when the catalogue can't be read.
-# Needed: what the hub installed, what the old runtime still holds as a real folder at a plugin's path (a v2.33
-# install carried its families in its own tree), what the config wears (a Design picked before it came from the hub),
-# and with all-families every family listed (a fresh install).
+# hub_plugins_needed RUNTIME TREE: one id per line, fails when the catalogue can't be read.
+# Needed: every family the hub lists (each machine carries all three), what the hub installed, what the old runtime
+# still holds as a real folder at a plugin's path (a v2.33 install carried its families in its own tree) and what the
+# config wears (a Design picked before it came from the hub). Nothing else: a component or Design comes only when the
+# person installs it.
 hub_plugins_needed() {
-    local catalogue runtime="$1" tree="$2" all="${3:-}" id provides installed kind errors worn rc=0
-    if [[ ! -x "${INIR_CLI:-${XDG_DATA_HOME:-$HOME/.local/share}/inir/cli/inir}" ]]; then
-        printf '  %s\n' "the inir command is not installed, and the hub lives in it" >&2
-        return 1
-    fi
-    errors="$(mktemp)" || return 1
-    catalogue="$(_hub status --max-age 0 --json 2>"$errors")" || rc=$?
-    if ((rc != 0)) || ! jq -e '(.items // []) | length > 0' >/dev/null 2>&1 <<<"$catalogue"; then
-        _hub_why "$errors" "$catalogue"
-        rm -f "$errors"
-        return 1
-    fi
-    rm -f "$errors"
-    worn=" $(_hub_worn "$runtime" | tr '\n' ' ') "
-    # a unit separator, not a tab: bash folds empty tab-separated fields away
-    while IFS=$'\x1f' read -r id provides installed kind; do
-        [[ -n "$provides" && ! -e "$tree/$provides" ]] || continue
-        if [[ "$installed" == yes || ( -d "$runtime/$provides" && ! -L "$runtime/$provides" ) \
-            || "$worn" == *" $id "* || ( "$all" == all-families && "$kind" == family ) ]]; then
-            printf '%s\n' "$id"
-        fi
-    done < <(jq -r '.items[] | [.id, (.provides // ""), (if .installed then "yes" else "" end), (.kind // "")] | map(tostring) | join("\u001f")' <<<"$catalogue")
+    _hub_native needed "$1" "$2"
 }
 
-# hub_fetch_plugins VERSION ID...: into the hub cache, checked against the iNiR version being installed
+# Carry the exact checked candidate set across the base sync. An older CLI that cannot
+# provide a preparation token must fail before the sync, not silently bypass the gate.
 hub_fetch_plugins() {
-    local version="$1"; shift
+    local version="$1" reply; shift
+    HUB_PREPARED_TOKEN="" HUB_PREPARED_REGISTRY="" HUB_INSTALLED_REGISTRY=""
     (($#)) || return 0
-    _hub fetch "$@" --for "$version" >/dev/null
+    reply="$(_hub_native fetch "$version" "$@")" || return
+    IFS=$'\t' read -r HUB_PREPARED_TOKEN HUB_PREPARED_REGISTRY <<<"$reply"
+    [[ "$HUB_PREPARED_TOKEN" =~ ^[a-f0-9]{64}$ && "$HUB_PREPARED_REGISTRY" =~ ^(absent|[a-f0-9]{64})$ ]] || return 1
+    HUB_INSTALLED_REGISTRY="$HUB_PREPARED_REGISTRY"
 }
 
-# hub_install_plugins ID...: from the cache once the runtime is synced; relinks what a rollback unlinked
+# Install exactly the prepared packages; the CLI refuses changed metadata or cache bytes.
 hub_install_plugins() {
     (($#)) || return 0
-    _hub install "$@" >/dev/null
+    [[ "${HUB_PREPARED_TOKEN:-}" =~ ^[a-f0-9]{64}$ ]] || return 1
+    local reply
+    reply="$(_hub_native install "$HUB_PREPARED_TOKEN" "$HUB_PREPARED_REGISTRY" "$@")" || return
+    [[ "$reply" =~ ^(absent|[a-f0-9]{64})$ ]] || return 1
+    HUB_INSTALLED_REGISTRY="$reply"
 }

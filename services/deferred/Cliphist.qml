@@ -15,7 +15,6 @@ Singleton {
     // Limit how many entries we keep/read to avoid huge models and heavy fuzzy search
     property int maxEntries: 400
     property real pasteDelay: 0.05
-    property string pressPasteCommand: "ydotool key -d 1 29:1 47:1 47:0 29:0"
     property bool sloppySearch: Config.options?.search.sloppy ?? false
     property real scoreThreshold: 0.2
     property list<string> entries: []
@@ -67,18 +66,12 @@ Singleton {
     // hold it, and they outlive the fix — so clean on the way out as well. The
     // filter forwards anything that is not a browser text/html payload byte for
     // byte, which keeps images intact.
-    readonly property string _markupFilter: `'${Directories.scriptsPath}/lib/accel-run' clipboard-store --filter`
+    function decodeArgs(entry): list<string> {
+        return [Directories.inir, "__cliphist", "decode", root.cliphistBinary, Directories.accelPath, String(entry)]
+    }
 
-    function decodeCommand(entry): string {
-        if (root.cliphistBinary.includes("cliphist")) {
-            const id = root.entryId(entry)
-            if (id.length > 0)
-                return `${root.cliphistBinary} decode ${id} | ${root._markupFilter}`
-            return `printf '%s\n' '${StringUtils.shellSingleQuoteEscape(entry)}' | ${root.cliphistBinary} decode | ${root._markupFilter}`
-        }
-
-        const entryNumber = String(entry ?? "").split("\t")[0]
-        return `${root.cliphistBinary} decode ${entryNumber} | ${root._markupFilter}`
+    function cacheArgs(entry, path): list<string> {
+        return [Directories.inir, "__cliphist", "cache", root.cliphistBinary, Directories.accelPath, String(entry), String(path)]
     }
 
     function refresh() {
@@ -94,23 +87,22 @@ Singleton {
         root._log("[Cliphist] copy()", String(entry).slice(0, 120))
         root._selfCopy = true
         selfCopyResetTimer.restart()
-        Quickshell.execDetached(["bash", "-c", `${root.decodeCommand(entry)} | wl-copy`]);
+        Quickshell.execDetached([Directories.inir, "__cliphist", "copy", root.cliphistBinary, Directories.accelPath, String(entry)])
     }
 
     function paste(entry) {
         root._selfCopy = true
-        Quickshell.execDetached(["bash", "-c", `${root.decodeCommand(entry)} | wl-copy\n${root.pressPasteCommand}`]);
+        selfCopyResetTimer.restart()
+        Quickshell.execDetached([Directories.inir, "__cliphist", "paste", root.cliphistBinary, Directories.accelPath, String(entry)])
     }
 
     function superpaste(count, isImage = false) {
-        // Find entries
-        const targetEntries = entries.filter(entry => {
-            if (!isImage) return true;
-            return entryIsImage(entry);
-        }).slice(0, count)
-        const pasteCommands = [...targetEntries].reverse().map(entry => `${root.decodeCommand(entry)} | wl-copy\nsleep ${root.pasteDelay}\n${root.pressPasteCommand}`)
-        // Act
-        Quickshell.execDetached(["bash", "-c", pasteCommands.join(`\nsleep ${root.pasteDelay}\n`)]);
+        const targetEntries = entries.filter(entry => !isImage || entryIsImage(entry)).slice(0, count).reverse()
+        if (targetEntries.length === 0) return
+        root._selfCopy = true
+        selfCopyResetTimer.restart()
+        Quickshell.execDetached([Directories.inir, "__cliphist", "superpaste", root.cliphistBinary,
+            Directories.accelPath, String(root.pasteDelay), ...targetEntries])
     }
 
     Process {
@@ -144,8 +136,7 @@ Singleton {
         // A second delete while the first is still being copied aside goes without an Undo.
         if (keepProc.running) { deleteProc.deleteEntry(entry); return }
         keepProc.entry = entry
-        keepProc.exec(["bash", "-c", 'd="${XDG_RUNTIME_DIR:-/tmp}/inir-undo"; mkdir -p "$d" && f="$(mktemp -p "$d" clip-XXXXXX)" '
-            + '&& printf "%s\n" "$1" | "$2" decode > "$f" && echo "$f"', "keep", String(entry), root.cliphistBinary])
+        keepProc.exec([Directories.inir, "__cliphist", "keep", root.cliphistBinary, String(entry)])
     }
 
     Process {
@@ -157,7 +148,7 @@ Singleton {
                 deleteProc.deleteEntry(keepProc.entry)
                 if (kept.length === 0) return
                 Undo.offer(Translation.tr("Removed from clipboard history"),
-                    () => Quickshell.execDetached(["bash", "-c", '"$2" store < "$1"; rm -f -- "$1"', "restore", kept, root.cliphistBinary]),
+                    () => Quickshell.execDetached([Directories.inir, "__cliphist", "restore", root.cliphistBinary, kept]),
                     () => Quickshell.execDetached(["rm", "-f", "--", kept]))
             }
         }
@@ -226,7 +217,7 @@ Singleton {
 
     function pinEntry(entry): void {
         if (!root.isPinnable(entry)) return
-        pinProc.command = ["bash", "-c", root.decodeCommand(entry)]
+        pinProc.command = root.decodeArgs(entry)
         pinProc.running = true
     }
 

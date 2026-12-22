@@ -16,21 +16,6 @@ Singleton {
     property bool _xembedProxyStartRequested: false
     property bool _xembedProxyCheckedOnce: false
     readonly property string _xembedServicePath: `${Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config"}/service/inir-xembedsniproxy`
-    readonly property string _xembedStartScript: `
-        xembed_bin="$(command -v xembedsniproxy 2>/dev/null || true)"
-        [ -n "$xembed_bin" ] || exit 0
-        if [ -S "${Quickshell.env("XDG_RUNTIME_DIR") || ""}/systemd/private" ] &&
-           timeout 3s systemctl --user show-environment >/dev/null 2>&1; then
-            exec systemd-run --user --quiet --collect --unit=inir-xembedsniproxy \
-                --service-type=exec --property=BindsTo=inir.service \
-                --property=After=inir.service --property=Restart=on-failure \
-                --property=RestartSec=1s --setenv=QT_NO_XDG_DESKTOP_PORTAL=1 \
-                --setenv=QT_QPA_PLATFORM=xcb "$xembed_bin"
-        fi
-        command -v sv >/dev/null 2>&1 || exit 127
-        exec sv up '${root._xembedServicePath}'
-    `
-
     property bool smartTray: Config.options?.tray?.filterPassive ?? true
     
     // Apps that don't implement DBus Activate properly (libappindicator issue)
@@ -227,6 +212,88 @@ Singleton {
         if (Quickshell.env("QS_DEBUG") === "1") console.log(...args);
     }
 
+    // libappindicator registers its StatusNotifierItem once and does not watch
+    // the watcher name, so an app started before this watcher (or still running
+    // across a shell restart) disappears from the tray until the app or the
+    // session restarts. Keep the watcher's current registrations in the runtime
+    // directory and replay them when the watcher comes back; dead names fail
+    // harmlessly and are pruned by the next save.
+    readonly property string _trayCachePath: `${Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"}/inir-tray-items`
+    property bool _trayCacheReady: false
+
+    readonly property string _trayCacheRestoreScript: [
+        `cache='${root._trayCachePath}'`,
+        "g() { gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \"$@\"; }",
+        "i=0",
+        "while [ \"$i\" -lt 25 ]; do g --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher IsStatusNotifierHostRegistered >/dev/null 2>&1 && break; i=$((i + 1)); sleep 0.2; done",
+        "if [ -f \"$cache\" ]; then",
+        "  while IFS= read -r item; do",
+        "    [ -n \"$item\" ] || continue",
+        "    g --method org.kde.StatusNotifierWatcher.RegisterStatusNotifierItem \"$item\" >/dev/null 2>&1 || true",
+        "  done < \"$cache\"",
+        "fi"
+    ].join("\n")
+
+    readonly property string _trayCacheSaveScript: [
+        `cache='${root._trayCachePath}'`,
+        "g() { gdbus call --session --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \"$@\"; }",
+        "if g --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems 2>/dev/null >\"$cache.tmp\"; then",
+        "  grep -o \"'[^']*'\" \"$cache.tmp\" | tr -d \"'\" >\"$cache.tmp.items\" || true",
+        "  mv \"$cache.tmp.items\" \"$cache\"",
+        "fi",
+        "rm -f \"$cache.tmp\""
+    ].join("\n")
+
+    function _saveTrayCacheNow(): void {
+        if (!root._trayCacheReady || trayCacheSaveProc.running)
+            return
+        trayCacheSaveProc.running = true
+    }
+
+    function _saveTrayCacheLater(): void {
+        if (!root._trayCacheReady || trayCacheSaveDebounce.running)
+            return
+        trayCacheSaveDebounce.restart()
+    }
+
+    onItemsInUserListChanged: root._saveTrayCacheLater()
+    onItemsNotInUserListChanged: root._saveTrayCacheLater()
+
+    Timer {
+        interval: 700
+        repeat: false
+        running: true
+        onTriggered: if (!trayCacheRestoreProc.running) trayCacheRestoreProc.running = true
+    }
+
+    Process {
+        id: trayCacheRestoreProc
+        command: ["/bin/sh", "-c", root._trayCacheRestoreScript]
+        onExited: (exitCode, exitStatus) => {
+            root._trayCacheReady = true
+            root._saveTrayCacheNow()
+        }
+    }
+
+    Timer {
+        id: trayCacheSaveDebounce
+        interval: 1500
+        repeat: false
+        onTriggered: root._saveTrayCacheNow()
+    }
+
+    Timer {
+        interval: 15000
+        repeat: true
+        running: root._trayCacheReady
+        onTriggered: root._saveTrayCacheNow()
+    }
+
+    Process {
+        id: trayCacheSaveProc
+        command: ["/bin/sh", "-c", root._trayCacheSaveScript]
+    }
+
     function requestXembedProxyIfNeeded(): void {
         if (!CompositorService.isNiri)
             return;
@@ -276,7 +343,7 @@ Singleton {
         stderr: SplitParser {
             onRead: (line) => root._log("[xembedsniproxy]", line)
         }
-        command: ["bash", "-lc", root._xembedStartScript]
+        command: [Directories.inir, "__xembed-proxy", root._xembedServicePath]
         onExited: (exitCode, exitStatus) => {
             root._log("[xembedsniproxy] exited", exitCode, exitStatus)
         }

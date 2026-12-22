@@ -9,7 +9,7 @@ Run `./setup install` from an iNiR checkout. Keep the first install interactive,
 - **NetworkManager**: if Void still uses its base `dhcpcd` and `wpa_supplicant`, setup can move the machine to NetworkManager and roll back if that fails.
 - **SDDM**: setup can enable it as the login screen once the install is done.
 
-Setup checks free disk space before it starts. It counts only the packages still missing, plus 2 GiB for downloads and builds. The default set is large, because `nerd-fonts-ttf` alone takes several GiB.
+Setup checks free disk space before it starts. It counts only the packages still missing, plus 2 GiB for downloads and builds. The font profile provisions the pinned JetBrains Mono Nerd Font family per user rather than downloading every Nerd Font family. Existing usable installations are retained.
 
 Setup does not install GPU drivers, firmware or Mesa. Check that your base Void install boots and runs Wayland before you start. On a VM, use an accelerated display such as virtio-gpu with VirGL. Setup stops early on a display without usable acceleration: plain `virtio-vga` without `VIRTIO_GPU_F_VIRGL` is rejected before the big dependency install starts.
 
@@ -20,6 +20,7 @@ Updates later on use `inir update`. iNiR is installed per user for now. There is
 - The login screen is SDDM. It starts Void's packaged Niri session.
 - If you decline SDDM, start Niri from a TTY with `niri --session`. That is also the recovery path. Plain `niri` is not supported.
 - Setup never replaces a display manager that is already enabled.
+- **Umbriel**: pick **Niri and Umbriel** in the installer, or run `inir compositor add umbriel` later. Void doesn't package it, so setup builds it and its screen-sharing portal from pinned commits into `/usr/local`, and `inir update` builds them again when iNiR pins newer ones. SDDM lists it beside Niri; from a TTY, run `start-umbriel`.
 
 ## Services
 
@@ -31,7 +32,7 @@ The shell has to stay up without systemd, so setup picks one of three ways based
 
 1. **systemd**, if its user manager answers. The shell runs as `inir.service`, as on Arch.
 2. **Turnstile**, if `turnstiled` is active. The shell runs as a per-user runit service.
-3. **runsvdir**, otherwise. Niri starts a runsvdir for the shell.
+3. **runsvdir**, otherwise. Niri or Umbriel starts a runsvdir for the shell.
 
 You don't choose. `inir doctor` checks the supervisor and repairs what it can.
 

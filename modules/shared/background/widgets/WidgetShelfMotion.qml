@@ -15,6 +15,7 @@ Item {
         && root.widget.width > 0 && root.widget.height > 0 && root.widget.configEntryName.length > 0
     property var picture: null
     property int takes: 0
+    property bool saved: false
     function takePicture(): void {
         const widget = root.widget
         if (widget._editEngaged || widget.isDragging || widget._isResizing || root.moving || !root.Window.window?.visible)
@@ -25,7 +26,8 @@ Item {
             root.picture = result
             // On disk at once: the shelf reads a file at the size it shows it, sharp; a grab's own url can't be.
             const path = DesktopEditStage.savedPicture(widget.configEntryName)
-            DesktopEditStage.setPicture(widget.configEntryName, result.saveToFile(path)
+            root.saved = result.saveToFile(path)
+            DesktopEditStage.setPicture(widget.configEntryName, root.saved
                 ? "file://" + path + "?" + (++root.takes) : result.url, w, h)
         }, Qt.size(w, h))
     }
@@ -38,10 +40,17 @@ Item {
     function retake(): void {
         if (root.picturing) pictureTimer.restart()
     }
+    Connections {
+        target: DesktopEditStage
+        function onPictureKeyChanged(): void { root.retake() }
+        function onRepainted(): void { root.retake() }
+    }
+    // takePicture wrote it to disk when it took it; only a write that failed is tried again on the way out (one PNG
+    // encode per widget there stalled leaving the mode).
     Component.onDestruction: {
         DesktopEditStage.forgetPicture(root)
         if (!root.picture) return
-        root.picture.saveToFile(DesktopEditStage.savedPicture(root.widget.configEntryName))
+        if (!root.saved) root.picture.saveToFile(DesktopEditStage.savedPicture(root.widget.configEntryName))
         DesktopEditStage.setPicture(root.widget.configEntryName, "", 0, 0)
     }
 
@@ -69,6 +78,8 @@ Item {
         if (!arrival || !widget._geometryReady || arrival === root.landed)
             return
         root.landed = arrival
+        const reversing = shrinking.running || root.shelf < 1
+        if (shrinking.running) shrinking.stop()
         // A turn later: dropped from inside the handler of `arrival` it re-read itself (binding loop).
         Qt.callLater(DesktopEditStage.arrived, widget.outputName, widget.configEntryName)
         let spot = null
@@ -93,7 +104,7 @@ Item {
         if (!arrival.from || !widget.animationsActive)
             return
         root.shelfRect = root.fromScreen(arrival.from)
-        root.shelf = 0
+        if (!reversing) root.shelf = 0
         grow.restart()
     }
     readonly property var arrival: DesktopEditStage.arrival(root.widget.outputName, root.widget.configEntryName)
@@ -104,9 +115,17 @@ Item {
 
     readonly property var departure: DesktopEditStage.departure(root.widget.outputName, root.widget.configEntryName)
     onDepartureChanged: {
-        if (!root.departure)
+        if (!root.departure) {
+            if (shrinking.running) shrinking.stop()
+            // If the logical widget is shown again (Undo or a new arrival),
+            // continue from its current pose rather than snapping to one.
+            if (root.widget.parent?.shown && root.shelf < 1) {
+                if (root.widget.animationsActive) grow.restart()
+                else root.shelf = 1
+            }
             return
-        grow.stop()
+        }
+        if (grow.running) grow.stop()
         root.shelfRect = root.fromScreen(root.departure.to)
         shrinking.restart()
     }

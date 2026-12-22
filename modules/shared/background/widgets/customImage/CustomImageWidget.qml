@@ -11,6 +11,7 @@ import qs.modules.shared.background.widgets
 import qs.modules.common
 import qs.modules.common.widgets
 import qs.modules.common.functions
+import qs.modules.common.glyph
 
 AbstractBackgroundWidget {
     id: root
@@ -72,7 +73,7 @@ AbstractBackgroundWidget {
     function fileUrl(path: string): string {
         const value = String(path ?? "")
         if (!value) return ""
-        return value.startsWith("file:") ? value : "file://" + value
+        return FileUtils.fileUrl(value)
     }
 
     function activeSlotItem(): var {
@@ -400,6 +401,11 @@ AbstractBackgroundWidget {
             cache: false
             sourceSize.width: Math.max(1, Math.round(width * 2))
             sourceSize.height: Math.max(1, Math.round(height * 2))
+        }
+        GlyphField {
+            anchors.fill: parent
+            source: staticImage
+            active: slot.isStaticImage && staticImage.status === Image.Ready
         }
 
         AnimatedImage {

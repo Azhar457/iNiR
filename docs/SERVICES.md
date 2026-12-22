@@ -32,10 +32,10 @@ IpcHandler {
 
 | Service | Purpose | IPC |
 |---|---|---|
-| `NiriService` | Niri socket: outputs, workspaces, windows, layouts | `keyboard` |
-| `NiriKeybinds` | Niri keybinds, parsed by `inir-accel niri-keybinds` | |
-| `CompositorService` | Picks Niri or Hyprland from the socket environment | |
-| `HyprlandData`, `HyprlandKeybinds`, `HyprlandXkb` | Legacy Hyprland paths, not maintained | |
+| `NiriService` | Shared output, workspace, window and layout model for Niri, Umbriel, Rin and Hyprland | `keyboard` |
+| `NiriKeybinds` | Reads Niri, Umbriel and Rin keybinds; lists Hyprland’s live keybinds from `j/binds` without editing Lua | |
+| `CompositorService` | Selects the compositor backend from the socket environment | |
+| `CompositorConfig` | What Settings reads and changes in the compositor: screens, layout, windows, input; Hyprland's through `CompositorHyprland` (`config.d/95-settings.lua`, `hyprctl reload`) | |
 | `ShellLayoutController` | Where the active family keeps its bar, dock and sidebars, and the room they take; each family answers through its `layout` part | |
 | `ShellEditSession` | Edit mode for moving shell pieces to the edges | `shellLayout` |
 | `MinimizedWindows` | Minimised windows, moved to a separate workspace | `minimize` |
@@ -59,7 +59,7 @@ IpcHandler {
 | `MprisController` | MPRIS players, grace period between tracks | `mpris` |
 | `YtMusic` | YouTube Music through mpv and yt-dlp | `ytmusic` |
 | `InnerTube`, `MpvIpc`, `CavaService` (deferred) | Browsing via `inir-accel innertube`; mpv JSON socket; shared cava | |
-| `Network` | NetworkManager through `nmcli` | `network` |
+| `Network` | Native NetworkManager link state, saved Wi-Fi profiles by UUID and `nmcli` fallback | `network` |
 | `Vpn` | OpenVPN, WireGuard, IPsec and Tailscale | `vpn` |
 | `BluetoothStatus` | Adapter and devices through `Quickshell.Bluetooth` | `bluetooth` |
 | `DeviceEvents` | Devices plugged in, connected or lost, one event at a time | `connections` |
@@ -123,21 +123,21 @@ IpcHandler {
 
 | Service | Purpose | IPC |
 |---|---|---|
-| `Autostart` | The managed section of `config.d/50-startup.kdl` | `autostart` |
+| `Autostart` | The managed section of `config.d/50-startup` (Niri, Umbriel, Hyprland), or `~/.config/autostart` on Rin | `autostart` |
 | `TrayService` | System tray, with workarounds for Vesktop and Steam | |
 | `ConflictKiller` | Stops conflicting tray and notification daemons at startup | |
 | `Hyprsunset` | Night light through wlsunset (Niri) or hyprsunset | |
 | `EasyEffects` (deferred) | Audio effects toggle, native or Flatpak | |
 | `PolkitService` | PolicyKit agent | |
 | `SessionWarnings` (deferred) | Warns about running package managers before logout | |
-| `FirstRunExperience` | First-run check; applies a bundled wallpaper, runs `inir welcome` | |
+| `FirstRunExperience` | Preserves the installed wallpaper, supplies a fallback for blank profiles and opens `inir welcome` after the greeting. Welcome records completion or dismissal after saving. | |
 | `MascotMood` | Mood for the mascot | `mascotMood` |
 
 ## Applications and content
 
 | Service | Purpose | IPC |
 |---|---|---|
-| `AppLauncher`, `AppSearch` | Default apps; desktop entry search | |
+| `AppLauncher`, `AppSearch` | Default apps and desktop entry search across translated names, commands, IDs and keywords | |
 | `AppCatalog` | Curated catalogue with multi-distro installs | `appCatalog` |
 | `Hub` | Community hub, installs through `inir hub` (inir-cli) | `hub` |
 | `LauncherSearch` (deferred) | Overview search with prefix routing | |
@@ -155,10 +155,10 @@ IpcHandler {
 |---|---|---|
 | `TimerService` | Countdown, Pomodoro and stopwatch | `timer` |
 | `Undo` | The way back for the last removal, offered on a notice | `undo` |
-| `Updates` | Package updates: `checkupdates` on Arch, `xbps-install -nu` on Void | |
+| `Updates` | Package updates: `checkupdates` on Arch, `xbps-install -nu` on Void, `moss pkg list --sync` on AerynOS | |
 | `ShellUpdates` | iNiR updates from git: commits behind the remote | `shellUpdate` |
 | `Translation` | Strings from the 18 catalogues in `translations/`, plus each installed plugin's own | |
-| `DevNavigation` | Development navigation: loads lazy surfaces and Settings pages by name | `dev` |
+| `DevNavigation` | Development navigation: loads lazy surfaces and Settings pages by name; closes every open surface before the rest screen and a family switch | `dev` |
 
 ## Contributor rules
 

@@ -77,6 +77,8 @@ Item { // Wrapper
 
         const baseIndex = appResults.currentIndex >= 0 ? appResults.currentIndex : (step > 0 ? -1 : 0)
         const targetIndex = Math.max(0, Math.min(baseIndex + step, appResults.count - 1))
+        if (targetIndex !== appResults.currentIndex)
+            Audio.playEvent("navigate")
         appResults.currentIndex = targetIndex
         return true
     }
@@ -84,21 +86,26 @@ Item { // Wrapper
     function executeAppResultCurrentOrFirst() {
         if (!appResults.visible || appResults.count <= 0)
             return
-
         const targetIndex = appResults.currentIndex >= 0 ? Math.min(appResults.currentIndex, appResults.count - 1) : 0
-        appResults.currentIndex = targetIndex
-
-        const item = appResults.itemAtIndex(targetIndex)
-        if (item && item.clicked) {
-            item.clicked()
+        const result = root.cachedResults[targetIndex]
+        if (!result || typeof result.execute !== "function")
             return
-        }
+        const execute = result.execute
+        Audio.playEvent("select")
+        GlobalStates.closeOverview()
+        execute()
+    }
 
-        Qt.callLater(() => {
-            const delayedItem = appResults.itemAtIndex(targetIndex)
-            if (delayedItem && delayedItem.clicked)
-                delayedItem.clicked()
-        })
+    function activateExactComponent(): bool {
+        if (!appResults.visible || appResults.count <= 0)
+            return false
+        const result = root.cachedResults[Math.max(0, appResults.currentIndex)]
+        const query = StringUtils.cleanPrefix(root.searchingText, root.prefixApp).trim().toLowerCase()
+        // Space remains text in ordinary queries; an exact installed component name is a launch shortcut.
+        if (!result?.componentId || query !== String(result.name).trim().toLowerCase())
+            return false
+        root.executeAppResultCurrentOrFirst()
+        return true
     }
 
     function focusFirstItem() {
@@ -220,15 +227,19 @@ Item { // Wrapper
             if (seenAppNames.has(nameKey)) continue
             seenAppNames.add(nameKey)
 
+            const desktopId = String(entry.id ?? "").trim().replace(/\.desktop$/i, "")
+            const componentId = desktopId.startsWith("inir-plugin-") ? desktopId.slice("inir-plugin-".length) : ""
+            const component = componentId && Plugins.components.includes(componentId) && Plugins.wornWith(componentId, Plugins.active)
             appResultObjects.push({
                 key: `app_${entry.name}`,
-                desktopEntryId: String(entry.id ?? "").trim().replace(/\.desktop$/i, ""),
+                desktopEntryId: desktopId,
+                componentId: component ? componentId : "",
                 name: entry.name,
                 clickActionName: Translation.tr("Launch"),
                 type: Translation.tr("App"),
                 comment: entry.comment ?? "",
                 icon: entry.icon,
-                execute: entry.execute,
+                execute: component ? () => ShellExec.ipc(componentId, "toggle") : () => AppSearch.launchEntry(entry),
             })
         }
 
@@ -285,11 +296,11 @@ Item { // Wrapper
 
         let result = [];
         const startsWithNumber = /^\d/.test(text);
-        const startsWithMathPrefix = text.startsWith(root.prefixMath);
+        const startsWithMathPrefix = root.prefixMath.length > 0 && text.startsWith(root.prefixMath);
         const startsWithShellCommandPrefix = text.startsWith(root.prefixShellCommand);
         const startsWithWebSearchPrefix = text.startsWith(root.prefixWebSearch);
         
-        if (startsWithNumber || startsWithMathPrefix) {
+        if (root.mathResult && (startsWithNumber || startsWithMathPrefix)) {
             result.push(mathResultObject);
         } else if (startsWithShellCommandPrefix) {
             result.push(commandResultObject);
@@ -302,20 +313,11 @@ Item { // Wrapper
 
         if (root.searchPrefixes.showDefaultActionsWithoutPrefix ?? true) {
             if (!startsWithShellCommandPrefix) result.push(commandResultObject);
-            if (!startsWithNumber && !startsWithMathPrefix) result.push(mathResultObject);
+            if (root.mathResult && !startsWithNumber && !startsWithMathPrefix) result.push(mathResultObject);
             if (!startsWithWebSearchPrefix) result.push(webSearchResultObject);
         }
 
         root.cachedResults = result;
-    }
-
-    // The default (non-prefixed) result set is the only one that shows a math row,
-    // so it is the only one worth spawning qalc for.
-    function wantsMathResult(text): bool {
-        return text !== ""
-            && !text.startsWith(root.prefixAction)
-            && !text.startsWith(root.prefixClipboard)
-            && !text.startsWith(root.prefixEmojis);
     }
 
     Timer {
@@ -324,17 +326,15 @@ Item { // Wrapper
         onTriggered: {
             root.debouncedSearchText = root.searchingText;
             root.updateSearchResults();
-            // Scheduled here rather than from updateSearchResults(): qalc's stdout
-            // handler calls updateSearchResults(), so restarting the timer in there
-            // made every qalc result spawn another qalc. qalc -t prints something
-            // for any input ("firefox" -> "0 B"), so the cycle never terminated —
-            // ~33 qalc spawns/second for as long as the box had text in it.
-            if (root.wantsMathResult(root.debouncedSearchText))
+            // Only input schedules a calculation. Its output also updates the results.
+            if (StringUtils.launcherExpression(root.debouncedSearchText, root.searchPrefixes))
                 nonAppResultsTimer.restart();
         }
     }
 
     onSearchingTextChanged: {
+        nonAppResultsTimer.stop()
+        mathProcess.running = false
         root.mathResult = ""
         searchDebounceTimer.restart();
     }
@@ -343,31 +343,24 @@ Item { // Wrapper
         id: nonAppResultsTimer
         interval: (Config.options?.search?.nonAppResultDelay ?? 30)
         onTriggered: {
-            let expr = root.debouncedSearchText;
-            if (expr.startsWith(root.prefixMath)) {
-                expr = expr.slice(root.prefixMath.length);
-            }
-            expr = expr.trim()
-            if (expr.length === 0) {
-                root.mathResult = ""
-                root.updateSearchResults()
-                return
-            }
-            mathProcess.calculateExpression(expr);
+            const expr = StringUtils.launcherExpression(root.debouncedSearchText, root.searchPrefixes)
+            if (expr)
+                mathProcess.calculateExpression(expr)
         }
     }
 
     Process {
         id: mathProcess
+        property string query: ""
         property list<string> baseCommand: ["qalc", "-t"]
         function calculateExpression(expression) {
-            root.mathResult = "";
-            mathProcess.running = false;
+            query = root.debouncedSearchText;
             mathProcess.command = baseCommand.concat(expression);
             mathProcess.running = true;
         }
         stdout: SplitParser {
             onRead: data => {
+                if (mathProcess.query !== root.searchingText) return
                 root.mathResult = data;
                 root.updateSearchResults();
             }
@@ -554,6 +547,7 @@ Item { // Wrapper
                 Layout.topMargin: root.zzzEverywhere ? 10 : verticalPadding
                 Layout.bottomMargin: root.zzzEverywhere ? 10 : verticalPadding
                 searchingText: root.searchingText
+                activateExactComponent: () => root.activateExactComponent()
                 onSearchingTextChanged: if (searchingText !== root.searchingText) root.searchingText = searchingText
             }
 
@@ -614,7 +608,7 @@ Item { // Wrapper
                     if (event.key === Qt.Key_Down) {
                         stepSelection(1)
                         event.accepted = true
-                    } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && currentIndex >= 0) {
+                    } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) && currentIndex >= 0) {
                         activateCurrentOrFirst()
                         event.accepted = true
                     } else if (event.key === Qt.Key_Up) {

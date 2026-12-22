@@ -11,7 +11,7 @@ import Quickshell.Io
 /**
  * PackageSearch — Async package manager search service.
  *
- * Searches pacman/AUR or XBPS repositories for packages matching a query.
+ * Searches pacman/AUR, XBPS or moss repositories for packages matching a query.
  * Results are parsed into structured objects with name, version, repo,
  * description, and installed status.
  *
@@ -39,9 +39,66 @@ Singleton {
         return configured
     }
 
+    function _runTerminalAction(action: string, manager: string, pkg = ""): void {
+        // The native package actions cover pacman/AUR, XBPS and moss. Fedora's
+        // dnf is handled here so the install panel keeps working there.
+        if (root._manager === "dnf" && (manager === "auto" || manager === "auto-aur")) {
+            root._runDnfAction(action, String(pkg ?? ""))
+            return
+        }
+        const command = [Directories.inir, "__package-terminal", action, manager, String(pkg)]
+        ShellExec.execDetachedArgs(ShellExec.terminalExecArgs(root._safeTerminal(), command), "Run package action")
+    }
+
     function _runTerminalScript(script: string, args): void {
         const command = ["/usr/bin/bash", "-lc", script + "\nprintf \"\\nPress Enter to close...\"\nread", "bash", ...(args ?? [])]
         ShellExec.execDetachedArgs(ShellExec.terminalExecArgs(root._safeTerminal(), command), "Run package action")
+    }
+
+    function _runDnfAction(action: string, pkg: string): void {
+        let script = ""
+        switch (action) {
+        case "install":
+            if (!root.isSafePackageName(pkg)) return
+            script = "sudo dnf install -y -- \"$1\""
+            break
+        case "remove":
+            if (!root.isSafePackageName(pkg)) return
+            script = "sudo dnf remove -y -- \"$1\""
+            break
+        case "update":
+            script = "sudo dnf upgrade --refresh"
+            break
+        case "clean":
+            script = "sudo dnf clean all"
+            break
+        default:
+            return
+        }
+        root._runTerminalScript(script, action === "install" || action === "remove" ? [pkg] : [])
+    }
+
+    property string _manager: ""
+
+    Process {
+        id: _managerProbe
+        command: [Directories.inir, "__package-catalog", "detect"]
+        stdout: SplitParser {
+            onRead: line => {
+                const name = line.trim()
+                if (root._manager === "" && name.length > 0) root._manager = name
+            }
+        }
+    }
+
+    Component.onCompleted: _managerProbe.running = true
+
+    function _dnfPipeline(selector: string): string {
+        // dnf lists installed rows before available ones, so the dedupe keeps the installed entry.
+        return "wild=\"*${1//[!A-Za-z0-9._+-]}*\"; " +
+            "dnf -q list " + selector + " \"$wild\" 2>/dev/null | " +
+            "awk 'NF>=3 && $1 ~ /\\./ && $2 ~ /^[0-9]/ { st=($3 ~ /^@/) ? \"i\" : \"a\"; sub(/^@/, \"\", $3); sub(/\\..*$/, \"\", $1); printf \"__DNF__\\t%s\\t%s\\t%s\\t\\t\\n\", st, $1, $2, $3 }' | " +
+            "awk '!seen[$3]++'"
     }
 
     function isSafePackageName(name: string): bool {
@@ -57,18 +114,7 @@ Singleton {
             return false
         }
 
-        const script = preferAurHelper
-            ? "if command -v yay &>/dev/null; then yay -S -- \"$1\"; " +
-                "elif command -v paru &>/dev/null; then paru -S -- \"$1\"; " +
-                "elif command -v pacman &>/dev/null; then sudo pacman -S -- \"$1\"; " +
-                "elif command -v dnf &>/dev/null; then sudo dnf install -y -- \"$1\"; " +
-                "elif command -v xbps-install &>/dev/null; then sudo xbps-install -S -- \"$1\"; " +
-                "else printf 'No supported package manager found\\n' >&2; exit 127; fi"
-            : "if command -v pacman &>/dev/null; then sudo pacman -S -- \"$1\"; " +
-                "elif command -v dnf &>/dev/null; then sudo dnf install -y -- \"$1\"; " +
-                "elif command -v xbps-install &>/dev/null; then sudo xbps-install -S -- \"$1\"; " +
-                "else printf 'No supported package manager found\\n' >&2; exit 127; fi"
-        root._runTerminalScript(script, [pkg])
+        root._runTerminalAction("install", preferAurHelper ? "auto-aur" : "auto", pkg)
         return true
     }
 
@@ -80,25 +126,12 @@ Singleton {
             return false
         }
 
-        root._runTerminalScript(
-            "if command -v pacman &>/dev/null; then sudo pacman -Rns -- \"$1\"; " +
-            "elif command -v dnf &>/dev/null; then sudo dnf remove -y -- \"$1\"; " +
-            "elif command -v xbps-remove &>/dev/null; then sudo xbps-remove -R -- \"$1\"; " +
-            "else printf 'No supported package manager found\\n' >&2; exit 127; fi",
-            [pkg]
-        )
+        root._runTerminalAction("remove", "auto", pkg)
         return true
     }
 
     function updateSystem(): void {
-        root._runTerminalScript(
-            "if command -v pacman &>/dev/null; then " +
-                "if command -v yay &>/dev/null; then yay; elif command -v paru &>/dev/null; then paru; else sudo pacman -Syu; fi; " +
-            "elif command -v dnf &>/dev/null; then sudo dnf upgrade --refresh; " +
-            "elif command -v xbps-install &>/dev/null; then sudo xbps-install -Su; " +
-            "else printf 'No supported package manager found\\n' >&2; exit 127; fi",
-            []
-        )
+        root._runTerminalAction("update", "auto")
     }
 
     // apps.update is a person's own command; empty or an old default means the system's package manager.
@@ -113,32 +146,7 @@ Singleton {
     }
 
     function cleanPackageCache(): void {
-        root._runTerminalScript(
-            "if command -v pacman &>/dev/null; then " +
-                "if command -v paccache &>/dev/null; then sudo paccache -rk1; else printf 'paccache is unavailable; install pacman-contrib\\n' >&2; exit 127; fi; " +
-            "elif command -v dnf &>/dev/null; then sudo dnf clean all; " +
-            "elif command -v xbps-remove &>/dev/null; then sudo xbps-remove -O; " +
-            "else printf 'No supported package cache cleaner found\\n' >&2; exit 127; fi",
-            []
-        )
-    }
-
-    function _dnfPipeline(selector: string): string {
-        // dnf lists installed rows before available ones, so the dedupe keeps the installed entry.
-        return "wild=\"*${1//[!A-Za-z0-9._+-]}*\"; " +
-            "dnf -q list " + selector + " \"$wild\" 2>/dev/null | " +
-            "awk 'NF>=3 && $1 ~ /\\./ && $2 ~ /^[0-9]/ { st=($3 ~ /^@/) ? \"i\" : \"a\"; sub(/^@/, \"\", $3); sub(/\\..*$/, \"\", $1); printf \"__DNF__\\t%s\\t%s\\t%s\\t\\t\\n\", st, $1, $2, $3 }' | " +
-            "awk '!seen[$3]++'"
-    }
-
-    function _xbpsSearchPipeline(mode: string, limit: int): string {
-        return "xbps-query " + mode + " \"$1\" 2>/dev/null | head -" + limit + " | " +
-            "while IFS= read -r line; do " +
-            "status=${line:1:1}; rest=${line#*] }; pkgver=${rest%% *}; " +
-            "name=$(xbps-uhelper getpkgname \"$pkgver\"); version=${pkgver#\"$name\"-}; " +
-            "desc=${rest#\"$pkgver\"}; desc=\"${desc#\"${desc%%[![:space:]]*}\"}\"; " +
-            "printf '__XBPS__\\t%s\\t%s\\t%s\\t%s\\n' \"$status\" \"$name\" \"$version\" \"$desc\"; " +
-            "done"
+        root._runTerminalAction("clean", "auto")
     }
 
     function search(q: string): void {
@@ -170,20 +178,11 @@ Singleton {
             root.searching = true
             root.error = ""
             _stdout = ""
-            const xbpsSearch = root._xbpsSearchPipeline("-Rs", 200)
-            const dnfSearch = root._dnfPipeline("")
-            _searchProc.command = ["/usr/bin/bash", "-lc",
-                "if command -v pacman &>/dev/null; then " +
-                    "if command -v yay &>/dev/null; then yay -Ss \"$1\" 2>/dev/null | head -200; " +
-                    "elif command -v paru &>/dev/null; then paru -Ss \"$1\" 2>/dev/null | head -200; " +
-                    "else pacman -Ss \"$1\" 2>/dev/null | head -200; fi; " +
-                "elif command -v dnf &>/dev/null; then " +
-                    dnfSearch + "; " +
-                "elif command -v xbps-query &>/dev/null && command -v xbps-uhelper &>/dev/null; then " +
-                    xbpsSearch + "; " +
-                "else exit 127; fi",
-                "bash", root.query
-            ]
+            if (root._manager === "dnf") {
+                _searchProc.command = ["/usr/bin/bash", "-lc", root._dnfPipeline(""), "bash", root.query]
+            } else {
+                _searchProc.command = [Directories.inir, "__package-catalog", "search", root.query]
+            }
             _searchProc.running = true
         }
     }
@@ -224,15 +223,15 @@ Singleton {
         let i = 0
         while (i < lines.length) {
             const line = lines[i]
-            if (line.startsWith("__XBPS__\t")) {
+            if (line.startsWith("__ROW__\t")) {
                 const fields = line.split("\t")
-                if (fields.length >= 5) {
+                if (fields.length >= 6) {
                     pkgs.push({
-                        name: fields[2],
-                        version: fields[3],
-                        repo: "xbps",
-                        description: fields.slice(4).join("\t"),
-                        installed: fields[1] === "*",
+                        name: fields[3],
+                        version: fields[4],
+                        repo: fields[1],
+                        description: fields.slice(5).join("\t"),
+                        installed: fields[2] === "*",
                         votes: 0,
                         popularity: 0,
                         isAur: false
@@ -309,17 +308,11 @@ Singleton {
         root.searching = true
         root.error = ""
         _stdout = ""
-        const xbpsSearch = root._xbpsSearchPipeline("-s", 100)
-        const dnfInstalled = root._dnfPipeline("installed")
-        _installedProc.command = ["/usr/bin/bash", "-lc",
-            "if command -v pacman &>/dev/null; then pacman -Qs \"$1\" 2>/dev/null | head -100; " +
-            "elif command -v dnf &>/dev/null; then " +
-                dnfInstalled + "; " +
-            "elif command -v xbps-query &>/dev/null && command -v xbps-uhelper &>/dev/null; then " +
-                xbpsSearch + "; " +
-            "else exit 127; fi",
-            "bash", root.query
-        ]
+        if (root._manager === "dnf") {
+            _installedProc.command = ["/usr/bin/bash", "-lc", root._dnfPipeline("installed"), "bash", root.query]
+        } else {
+            _installedProc.command = [Directories.inir, "__package-catalog", "search-installed", root.query]
+        }
         _installedProc.running = true
     }
 
@@ -341,7 +334,7 @@ Singleton {
         }
     }
 
-    /// Package search service. Searches pacman/AUR or XBPS repositories and installed packages.
+    /// Package search service. Searches pacman/AUR, XBPS or moss repositories and installed packages.
     IpcHandler {
         target: "packageSearch"
 

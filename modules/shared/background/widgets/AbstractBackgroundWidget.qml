@@ -17,19 +17,26 @@ AbstractWidget {
     // keep drawing themselves under any Design.
     property string designFaceKey: ""
     // Wearing the family's own faces. A family with none (`wearsFamily` alone) still lays its plate under the base drawing.
-    readonly property bool familyDesign: DesktopWidgetDesign.faceDesign.length > 0
-        && (root._designResolved.face || (root.faceOnly && root.widgetSharedDesign === "individual"))
+    readonly property bool familyDesign: root._designResolved.face
+        || (DesktopWidgetDesign.faceDesign.length > 0 && root.faceOnly && root.widgetSharedDesign === "individual")
     readonly property bool wearsFamily: DesktopWidgetDesign.faceDesign.length === 0 || root.familyDesign
-    // How this family's widgets read: colours, type, shapes (its part `widgetLook`).
-    readonly property var look: DesktopWidgetLook.look
+    // How this family's widgets read: colours, type, shapes (its part `widgetLook`); the lending family's while it
+    // wears another family's faces.
+    readonly property string lookFamily: String(DesktopWidgetDesign.faceDesignOf(root.familyFaceDesign)?.family ?? "")
+    // The family whose look the widget reads now: moved by the face loader between one face and the next, so no face
+    // ever reads a look that is not its own.
+    property string faceFamily: ""
+    readonly property var look: DesktopWidgetLook.lookOf(root.faceFamily)
     // That look is the family's (or it has none): what the family draws over this widget may load.
-    readonly property bool lookIn: DesktopWidgetLook.holds(root.look)
+    readonly property bool lookIn: DesktopWidgetLook.holds(root.look, root.faceFamily)
     // The Background it sits on; a host with no desktop behind it (the lock) sets these itself.
     property var desktop: null
     property int screenWidth: root.desktop?.screen?.width ?? 0
     property int screenHeight: root.desktop?.screen?.height ?? 0
     property int scaledScreenWidth: root.screenWidth
     property int scaledScreenHeight: root.screenHeight
+    // Read by nothing here since 3.1.2; families released before it (iRiS's lock widgets) still set it, and a family a
+    // newer base refuses to load stops the whole family. Keep it until every published family has let it go.
     property real wallpaperScale: 1
     property string outputName: root.desktop?.screen?.name ?? ""
     readonly property string _configPath: "background.widgets." + root.configEntryName
@@ -81,7 +88,7 @@ AbstractWidget {
     readonly property string layerKey: root.stacked ? root.outputName + "::stack:" + root.stack.id : root.editInstanceKey
     readonly property int desktopPersistentZ: {
         Config.revision
-        const order = Config.getNestedValue("background.widgets.layerOrder", []) ?? []
+        const order = DesktopWidgetLayout.layerOrder
         const index = order.indexOf(root.layerKey)
         return index >= 0 ? 1000 + index : root.widgetIndex
     }
@@ -337,19 +344,25 @@ AbstractWidget {
     readonly property real _neighbourMagnet: 12
     readonly property bool _arranging: GlobalStates.widgetEditMode && root.configEntryName.length > 0
     readonly property string _stackId: root.stack?.id ?? ""
+    // Where it stands, always: the arranging maths reads it in edit mode, a widget that places itself on the wallpaper
+    // steps around it at any time.
     function _report(): void {
-        if (!root._arranging)
+        if (root.configEntryName.length === 0)
             return
         DesktopArrange.report(root.outputName, root.editInstanceKey, root.x, root.y, root.width, root.height,
-            root.visible && root.opacity > 0.01 && !root._shelfMoving && !root._departure, root._stackId)
+            root.visible && root.opacity > 0.01 && !root._shelfMoving && !root._departure, root._stackId, root.placement.onWallpaper)
     }
     on_ArrangingChanged: root._report()
+    readonly property bool _placesItself: root.placement.onWallpaper
+    on_PlacesItselfChanged: root._report()
     property bool _snapping: false
     function _arrangeMoved(): void {
         if (root.isDragging)
             stacking.item?.probe()
-        if (!root._arranging)
+        if (!root._arranging) {
+            root._report()
             return
+        }
         if (root.isDragging && root._dropKey.length === 0 && !root._snapping) {
             root._snapping = true
             const p = DesktopArrange.snap(root.outputName, root.editInstanceKey, root.x, root.y, root.width, root.height,
@@ -379,6 +392,7 @@ AbstractWidget {
     on_ShelfMovingChanged: root._report()
     readonly property var _departure: shelf.item?.departure ?? null
     Component.onDestruction: {
+        DesktopArrange.report(root.outputName, root.editInstanceKey, 0, 0, 0, 0, false, "", false)
         DesktopEditStage.inspect(root.outputName, root, false)
         DesktopEditStage.choose(root.outputName, root, false)
         DesktopEditStage.point(root.outputName, root, false)
@@ -422,7 +436,7 @@ AbstractWidget {
     }
     // Taking a widget away while a shelf is out sends it into its picture there.
     function takeAway(): void {
-        const tile = DesktopEditStage.tiles[root.configEntryName]
+        const tile = DesktopEditStage.tile(root.outputName, root.configEntryName)
         if (tile && DesktopEditStage.hosted(root.outputName) && root.animationsActive)
             DesktopEditStage.depart(root.outputName, root.configEntryName, tile)
         else
@@ -507,13 +521,13 @@ AbstractWidget {
         }
     }
 
-    // With a shelf out, a right click puts the widget back on it (it shrinks into its picture); without one it opens
-    // the widget's controls.
+    // With a shelf out, a right click puts the widget back on it (it shrinks into its picture when the shelf says where
+    // it is); without one it opens the widget's controls.
     TapHandler {
         enabled: GlobalStates.widgetEditMode
         acceptedButtons: Qt.RightButton
         onTapped: {
-            if (DesktopEditStage.hosted(root.outputName) && DesktopEditStage.tiles[root.configEntryName]) {
+            if (DesktopEditStage.hosted(root.outputName)) {
                 if (GlobalStates.selectedDesktopWidget === root.editInstanceKey)
                     GlobalStates.clearDesktopWidgetSelection()
                 root.takeAway()
@@ -666,7 +680,7 @@ AbstractWidget {
                 && Object.prototype.hasOwnProperty.call(root._resizePreviewValues, key))
             return root._resizePreviewValues[key]
         return DesktopWidgetLayout.value(root.outputName, root.configEntryName,
-            key, Config.getNestedValue(root._configPath + "." + key, root.defaultConfig[key]))
+            key, root.defaultConfig[key])
     }
 
     // The manifest's defaults, read and never copied into a person's config; a person's own widget sets them itself.
@@ -725,13 +739,13 @@ AbstractWidget {
 
     // The reading comes from WallpaperLuma's grid of the wallpaper this output shows, summed under
     // the widget's own rect: instant, so it follows the widget live while it is dragged.
-    readonly property string _wallpaperOutput: root.outputName.replace(/^lock:/, "")
-    readonly property string _lumaPath: Lume.wallpaperOf(root._wallpaperOutput)
+    property string backdropOutput: root.outputName.replace(/^lock:/, "")
+    readonly property string _lumaPath: Lume.wallpaperOf(root.backdropOutput)
     readonly property var _backdropSample: {
         void Lume.revision
         if (!root._regionSampling || root._lumaPath.length === 0)
             return null
-        return Lume.read(root._wallpaperOutput, root.x, root.y, root.width, root.height)
+        return Lume.read(root.backdropOutput, root.x, root.y, root.width, root.height)
     }
     on_BackdropSampleChanged: root._applyBackdropSample()
 
@@ -747,6 +761,7 @@ AbstractWidget {
     readonly property real _brightLeave: 0.36
     property bool backdropIsLight: false
     property bool backdropIsBright: false
+    property string _polarityFrom: ""
     function _applyBackdropSample(): void {
         const sample = root._backdropSample
         if (!sample) {
@@ -756,21 +771,26 @@ AbstractWidget {
                 root.regionLuminance = -1
                 root.backdropIsLight = false
                 root.backdropIsBright = false
+                root._polarityFrom = ""
             }
             return
         }
+        const fresh = root._polarityFrom !== root._lumaPath
+        root._polarityFrom = root._lumaPath
         root.regionBrightness = sample.level
         root.regionBrightnessSpread = sample.spread
         const lum = sample.luminance
-        const light = Lume.lightAfter(lum, root.backdropIsLight, root._lightEnter, root._lightLeave)
+        const light = Lume.lightAfter(lum, fresh ? lum > (root._lightEnter + root._lightLeave) / 2 : root.backdropIsLight,
+            root._lightEnter, root._lightLeave)
         // The colour other choices are measured against moves only on a visible change, so the
         // accent picked from it does not hop while the widget slides over similar pixels.
-        if (root.regionLuminance < 0 || light !== root.backdropIsLight
+        if (fresh || root.regionLuminance < 0 || light !== root.backdropIsLight
                 || Math.abs(lum - root.regionLuminance) > 0.05)
             root.dominantColor = sample.color
         root.regionLuminance = lum
         root.backdropIsLight = light
-        root.backdropIsBright = Lume.lightAfter(lum, root.backdropIsBright, root._brightEnter, root._brightLeave)
+        root.backdropIsBright = Lume.lightAfter(lum, fresh ? lum > (root._brightEnter + root._brightLeave) / 2 : root.backdropIsBright,
+            root._brightEnter, root._brightLeave)
     }
 
     readonly property color _regionBg: root._hasBrightness ? root.dominantColor : Appearance.colors.colLayer0
@@ -871,11 +891,13 @@ AbstractWidget {
     // The family's face (`face` in the widget's manifest, a part `widgetFace.<face>`), a hub widget's own drawing for
     // the family's face design (`desktop` in its manifest), or the worn Design's print of the widget (`printPart`) when
     // the Design prints one for `printKey`.
-    property string facePart: DesktopWidgetRegistry.entry(root.configEntryName)?.face ?? ""
+    property string facePart: DesktopWidgetRegistry.entry(DesktopWidgetRegistry.baseKey(root.configEntryName))?.face ?? ""
     property string printPart: ""
     property string printKey: ""
-    readonly property string familyFaceUrl: root.facePart.length > 0 ? Plugins.part(Plugins.active, "widgetFace." + root.facePart)
-        : root.printPart.length > 0 && FamilyStyle.facePrints[root.printKey] ? Plugins.part(Plugins.active, "designFace")
+    readonly property string ownFaceUrl: root.facePart.length > 0 ? Plugins.part(Plugins.active, "widgetFace." + root.facePart) : ""
+    readonly property bool printFaced: root.ownFaceUrl.length === 0 && root.printPart.length > 0 && Boolean(FamilyStyle.facePrints[root.printKey])
+    readonly property string familyFaceUrl: root.ownFaceUrl.length > 0 ? root.ownFaceUrl
+        : root.printFaced ? Plugins.part(Plugins.active, "designFace")
         : DesktopWidgetRegistry.customFace(root.configEntryName, DesktopWidgetDesign.faceDesign)
     readonly property bool hasFamilyFace: root.familyFaceUrl.length > 0
     // Which of the family's face designs draws it (its own, or one of `faces`: Prism in iRiS), and that design's face.
@@ -889,7 +911,7 @@ AbstractWidget {
         const spec = DesktopWidgetDesign.spec
         if (root.hasFamilyFace && spec.face) list.push({ value: spec.face, icon: "auto_awesome", label: Translation.tr(spec.faceLabel) })
         for (const entry of DesktopWidgetDesign.faceDesigns) {
-            if (root.hasFamilyFace && DesktopWidgetDesign.drawsIn(root.configEntryName, entry.value))
+            if (DesktopWidgetDesign.drawsIn(root.configEntryName, entry.value))
                 list.push({ value: entry.value, icon: entry.glyph ?? "auto_awesome", label: Translation.tr(entry.label) })
         }
         if (!spec.face || !root.faceOnly) list.push({ value: "material", icon: "widgets", label: Translation.tr("Material") })
@@ -912,7 +934,7 @@ AbstractWidget {
             : value === "material" ? DesktopWidgetDesign.spec.plain : value)
     }
     property var familyOptions: []
-    readonly property bool familyFaced: root.familyDesign && root.hasFamilyFace
+    readonly property bool familyFaced: root.familyDesign && root.faceUrl.length > 0
     // One size per instance (`sizeClass`), from the classes the widget's manifest lists: every family and design draws
     // the same footprint, so changing family leaves the desktop as it was arranged. A stack keeps the classes all its
     // pages have. A drawing that takes any box carries a free width and height over the class, which follows to the
@@ -1069,17 +1091,20 @@ AbstractWidget {
         if (was.length > 0 && !root._sizing)
             _sizeSettle.restart()
     }
+    readonly property string familyOptionPrefix: Plugins.manifests[root.lookFamily || Plugins.active]?.widgetDesign?.prefix ?? ""
     function familyOption(key: string, fallback: var): var {
-        const value = root._readConfigKey(DesktopWidgetDesign.spec.prefix + "." + key)
-        return value === undefined || value === null ? fallback : value
+        const value = root.familyOptionPrefix ? root._readConfigKey(root.familyOptionPrefix + "." + key) : undefined
+        return value ?? fallback
     }
     function setFamilyOption(key: string, value: var): void {
-        root._setOutputValue(DesktopWidgetDesign.spec.prefix + "." + key, value)
+        if (root.familyOptionPrefix)
+            root._setOutputValue(root.familyOptionPrefix + "." + key, value)
     }
     function setFamilyOptions(values: var): void {
+        if (!root.familyOptionPrefix) return
         const stored = {}
         for (const key of Object.keys(values))
-            stored[DesktopWidgetDesign.spec.prefix + "." + key] = values[key]
+            stored[root.familyOptionPrefix + "." + key] = values[key]
         root._setOutputValues(stored)
     }
     // The sheet's own slider: not a gesture, so the sheet stays under the pointer that drags it.
@@ -1121,14 +1146,24 @@ AbstractWidget {
         // A face answers to its own rows (Material, Opacity in iRiS Settings); Material's Opacity and Dimming are hidden
         // while a face is drawn, and a value left there from before faded it to a ghost with no row to undo it.
         opacity: 1
+        property string named: ""
         function loadNamed(): void {
+            if (root.faceFamily === root.lookFamily && faceLoader.named === root.faceUrl) return
+            if (root.faceFamily !== root.lookFamily) {
+                faceLoader.setSource("")
+                root.faceFamily = root.lookFamily
+            }
+            faceLoader.named = root.faceUrl
             if (root.faceUrl.length > 0)
-                setSource(root.faceUrl, root.printPart.length > 0 ? { widget: root, part: root.printPart } : { widget: root })
+                setSource(root.faceUrl, root.printFaced && root.wornFaceUrl.length === 0 ? { widget: root, part: root.printPart } : { widget: root })
         }
         Component.onCompleted: loadNamed()
+        // On the next turn of the event loop: the url and the family move on one change of design, and the first notice
+        // comes while the other still reads the design before.
         Connections {
             target: root
-            function onFaceUrlChanged(): void { faceLoader.loadNamed() }
+            function onFaceUrlChanged(): void { Qt.callLater(faceLoader.loadNamed) }
+            function onLookFamilyChanged(): void { Qt.callLater(faceLoader.loadNamed) }
         }
     }
 

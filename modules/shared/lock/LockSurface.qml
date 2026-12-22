@@ -11,6 +11,7 @@ import qs.services.deferred
 import qs.modules.common
 import qs.modules.common.widgets
 import qs.modules.common.functions
+import qs.modules.common.glyph
 import qs.modules.shared.background.widgets.clock as BackgroundClock
 import Quickshell
 import Quickshell.Services.SystemTray
@@ -39,6 +40,7 @@ MouseArea {
     // Widget visibility
     readonly property bool showWeather: Config.family?.lock?.widgets?.weather ?? true
     readonly property bool showMedia: Config.family?.lock?.widgets?.media ?? true
+    readonly property bool showLyrics: Config.family?.lock?.widgets?.lyrics ?? false
     readonly property bool showPowerButtons: Config.family?.lock?.widgets?.powerButtons ?? true
     readonly property bool showHintText: Config.family?.lock?.widgets?.hintText ?? true
 
@@ -96,6 +98,14 @@ MouseArea {
             xScale: root.blurEnabled ? root.blurZoom : 1
             yScale: root.blurEnabled ? root.blurZoom : 1
         }
+    }
+    GlyphField {
+        surface: "lockScreen"
+        anchors.fill: parent
+        source: backgroundWallpaper
+        tracker: root
+        active: !root.blurEnabled && backgroundWallpaper.visible
+        reach: 150
     }
 
     Image {
@@ -168,7 +178,7 @@ MouseArea {
         source: {
             if (!root.wallpaperIsVideo || root.useSafeBlurPipeline || !root._wallpaperSource) return "";
             const path = root._wallpaperSource;
-            return path.startsWith("file://") ? path : ("file://" + path);
+            return FileUtils.fileUrl(path);
         }
         fillMode: VideoOutput.PreserveAspectCrop
         loops: MediaPlayer.Infinite
@@ -230,7 +240,7 @@ MouseArea {
         source: {
             if (!root.useSafeBlurPipeline || !root.wallpaperIsVideo || !root._wallpaperSource) return "";
             const path = root._wallpaperSource;
-            return path.startsWith("file://") ? path : ("file://" + path);
+            return FileUtils.fileUrl(path);
         }
         fillMode: VideoOutput.PreserveAspectCrop
         loops: MediaPlayer.Infinite
@@ -683,8 +693,9 @@ MouseArea {
             
             sourceComponent: LockMediaWidget {
                 player: MprisController.activePlayer
+                lyrics: root.showLyrics
                 width: 360
-                height: 120
+                height: 120 + sheetShown
             }
         }
 
@@ -1572,7 +1583,7 @@ MouseArea {
                                 }
                             }
                             iconSize: 20
-                            color: root._zzz ? Appearance.zzz.onSticker : Appearance.colors.colOnPrimary
+                            color: root._zzz ? Appearance.zzz.inkOnSticker : Appearance.colors.colOnPrimary
                         }
                         
                         MouseArea {
@@ -2081,7 +2092,7 @@ MouseArea {
             text: lockBtn.icon
             iconSize: 22
             color: root._zzz
-                ? (lockBtn.toggled ? Appearance.zzz.onSticker : Appearance.zzz.onColor)
+                ? (lockBtn.toggled ? Appearance.zzz.inkOnSticker : Appearance.zzz.onColor)
                 : root.editorial
                     ? (lockBtn.toggled ? Appearance.editorial.accentInk : Appearance.editorial.ink)
                     : (lockBtn.toggled ? Appearance.colors.colOnPrimary : Appearance.colors.colOnSurface)

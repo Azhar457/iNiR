@@ -21,11 +21,13 @@ Singleton {
 	// filtering without changing player identity, and a fresh array here makes
 	// Repeater-based popups destroy/recreate delegates mid-track transition.
 	property list<MprisPlayer> displayPlayers: []
+	readonly property list<MprisPlayer> selectablePlayers: (displayPlayers?.length ?? 0) > 0 ? displayPlayers : players
 	
 	// Quickshell reads Position from D-Bus only on a track or playback change or a Seeked signal and
 	// extrapolates in between. Browsers skip Seeked for some in-page seeks, so the shown time drifts
-	// until the next track. While a player plays, its real Position is read every few seconds and a
-	// drift past 1.5 s becomes an offset that positionOf() applies; nothing is ever seeked.
+	// until the next track. While a player plays, its real Position is read every few seconds: qs-rs
+	// takes it as the position itself (syncPosition); on Quickshell (aarch64) busctl reads it and a drift
+	// past 1.5 s becomes an offset that positionOf() applies. Nothing is ever seeked.
 	property var positionOffsets: ({})
 	function positionOf(player): real {
 		if (!player) {
@@ -274,7 +276,10 @@ Singleton {
 		repeat: true
 		running: (root.activePlayer?.isPlaying ?? false) && !(root.activePlayer?.dbusName ?? "").includes("inir")
 		onTriggered: {
-			if (positionProbe.running || !root.activePlayer) return
+			if (!root.activePlayer) return
+			// qs-rs reads Position itself (one D-Bus Get, no process); busctl is for Quickshell.
+			if (SystemInfo.runtimeHas(["mpris-sync-position"])) { root.activePlayer.syncPosition(); return }
+			if (positionProbe.running) return
 			positionProbe.player = root.activePlayer
 			positionProbe.running = true
 		}
@@ -383,14 +388,40 @@ Singleton {
 	property MprisPlayer trackedPlayer: null;
 	property bool _manualPlayerSelection: false;
 	property var _streamMetadataById: ({})
+	readonly property bool _nativeStreamMetadata: SystemInfo.runtimeHas(["pipewire-node-state"])
+	property bool _streamMetadataPending: false
+	function _streamMeta(node): var {
+		if (!node) return undefined
+		if (!root._nativeStreamMetadata) return root._streamMetadataById[Number(node.id ?? 0)]
+		const props = node.properties ?? {}
+		return { appName: props["application.name"] ?? "", appId: props["application.id"] ?? "",
+			binary: props["application.process.binary"] ?? "", nodeName: props["node.name"] ?? "",
+			mediaName: props["media.name"] ?? "", state: node.state ?? "" }
+	}
+	function _refreshStreamMetadata(): void {
+		if (root._nativeStreamMetadata) return
+		if ((Audio.outputAppNodes ?? []).length === 0) {
+			root._streamMetadataPending = false
+			_streamMetadataRefresh.stop()
+			if (Object.keys(root._streamMetadataById).length > 0) root._streamMetadataById = ({})
+			return
+		}
+		if (_streamMetadataProc.running) {
+			root._streamMetadataPending = true
+			return
+		}
+		root._streamMetadataPending = false
+		_streamMetadataRefresh.restart()
+	}
 
 	Timer {
 		id: _streamMetadataRefresh
 		interval: 400
 		repeat: false
 		onTriggered: {
-			if (!_streamMetadataProc.running)
-				_streamMetadataProc.running = true
+			if (root._nativeStreamMetadata || (Audio.outputAppNodes ?? []).length === 0) return
+			if (_streamMetadataProc.running) root._streamMetadataPending = true
+			else _streamMetadataProc.running = true
 		}
 	}
 
@@ -399,16 +430,19 @@ Singleton {
 		command: ["pw-dump"]
 		stdout: StdioCollector { id: _streamMetadataCollector }
 		onExited: (exitCode, _exitStatus) => {
+			if (root._streamMetadataPending) Qt.callLater(root._refreshStreamMetadata)
+			if ((Audio.outputAppNodes ?? []).length === 0) return
 			if (exitCode !== 0) return
 			try {
 				const data = JSON.parse(_streamMetadataCollector.text ?? "[]")
+				const liveIds = new Set((Audio.outputAppNodes ?? []).map(node => Number(node.id)))
 				const next = {}
 				for (const item of data) {
 					if (item?.type !== "PipeWire:Interface:Node") continue
 					const props = item?.info?.props ?? {}
 					if (props["media.class"] !== "Stream/Output/Audio") continue
 					const id = Number(item?.id ?? 0)
-					if (!Number.isFinite(id) || id <= 0) continue
+					if (!Number.isFinite(id) || id <= 0 || !liveIds.has(id)) continue
 					next[id] = {
 						appName: props["application.name"] ?? "",
 						appId: props["application.id"] ?? "",
@@ -418,7 +452,7 @@ Singleton {
 						state: item?.info?.state ?? ""
 					}
 				}
-				root._streamMetadataById = next
+				if (JSON.stringify(next) !== JSON.stringify(root._streamMetadataById)) root._streamMetadataById = next
 			} catch (e) {
 				console.warn("[MprisController] Failed to parse PipeWire stream metadata:", e)
 			}
@@ -427,7 +461,7 @@ Singleton {
 
 	Connections {
 		target: Audio
-		function onOutputAppNodesChanged(): void { _streamMetadataRefresh.restart() }
+		function onOutputAppNodesChanged(): void { root._refreshStreamMetadata() }
 	}
 	
 	// Reactive counter that forces re-evaluation when any player's state changes
@@ -444,19 +478,19 @@ Singleton {
 		const visiblePlayers = displayPlayers ?? [];
 		// Only consider tracked if it survived display filtering
 		const trackedVisible = visiblePlayers.includes(trackedPlayer) ? trackedPlayer : null;
-		if (_manualPlayerSelection && trackedVisible) return trackedVisible;
+		if (trackedVisible && (_manualPlayerSelection || trackedVisible.playbackState === MprisPlaybackState.Playing)) return trackedVisible;
 		// Prefer the same deduped/art-capable player set used by popup surfaces
 		for (let i = 0; i < visiblePlayers.length; i++) {
-			if (visiblePlayers[i]?.isPlaying) return visiblePlayers[i];
+			if (visiblePlayers[i]?.playbackState === MprisPlaybackState.Playing) return visiblePlayers[i];
 		}
 		if (trackedVisible) return trackedVisible;
 		if (visiblePlayers.length > 0) return visiblePlayers[0];
 
 		// Raw fallback only for transient gaps while filtered players rebuild
 		const trackedRaw = players.includes(trackedPlayer) ? trackedPlayer : null;
-		if (_manualPlayerSelection && trackedRaw) return trackedRaw;
+		if (trackedRaw && (_manualPlayerSelection || trackedRaw.playbackState === MprisPlaybackState.Playing)) return trackedRaw;
 		for (let i = 0; i < players.length; i++) {
-			if (players[i]?.isPlaying) return players[i];
+			if (players[i]?.playbackState === MprisPlaybackState.Playing) return players[i];
 		}
 		if (trackedRaw) return trackedRaw;
 		return players[0] ?? null;
@@ -476,7 +510,7 @@ Singleton {
 	Process {
 		id: plasmaIntegrationCheckProc
 		running: false
-		command: ["bash", "-c", "command -v plasma-browser-integration-host >/dev/null; plasma=$?; command -v wtype >/dev/null; wtype=$?; exit $((plasma + wtype * 10))"]
+		command: [Directories.inir, "__media-probe", "browser"]
 		onExited: (exitCode) => {
 			root.hasPlasmaIntegration = (exitCode % 10) === 0;
 			root.hasWtype = Math.floor(exitCode / 10) === 0;
@@ -491,7 +525,7 @@ Singleton {
 	}
 
 	Component.onCompleted: {
-		_streamMetadataRefresh.start()
+		root._refreshStreamMetadata()
 		plasmaCheckDefer.start()
 	}
 
@@ -522,26 +556,20 @@ Singleton {
 		}
 	}
 	
-	// Cache for mpv instance check to avoid repeated iteration
-	property var _mpvInstanceCache: ({ hasMpvInstance: false, hasMpvBase: false })
-	
 	Connections {
 		target: Config
 		function onConfigChanged() {
-			root._updateMpvCache();
 			root._rebuildPlayerList();
 		}
 	}
 	
 	onHasPlasmaIntegrationChanged: {
-		root._updateMpvCache();
 		root._rebuildPlayerList();
 	}
 	
 	Connections {
 		target: YtMusic
 		function onMpvPlayerChanged() {
-			root._updateMpvCache();
 			root._rebuildPlayerList();
 		}
 		function onCurrentVideoIdChanged() {
@@ -552,16 +580,6 @@ Singleton {
 		}
 	}
 	
-	function _updateMpvCache(): void {
-		let hasMpvInstance = false;
-		let hasMpvBase = false;
-		for (const p of Mpris.players.values) {
-			const name = p?.dbusName ?? "";
-			if (name.startsWith("org.mpris.MediaPlayer2.mpv.instance")) hasMpvInstance = true;
-			if (name === "org.mpris.MediaPlayer2.mpv") hasMpvBase = true;
-		}
-		_mpvInstanceCache = { hasMpvInstance, hasMpvBase };
-	}
 
 	// Check if a URL belongs to a known streaming/media site (not just YouTube)
 	function _isStreamingSite(url): bool {
@@ -644,18 +662,6 @@ Singleton {
 		if (isBrowserPlayerName) {
 			if (lowerTitle.includes(" on x:") || lowerTitle.includes(" / x")) {
 				return false;
-			}
-		}
-		
-		// mpv handling - prefer YtMusic.mpvPlayer when available
-		if (name === "org.mpris.MediaPlayer2.mpv" || name.startsWith("org.mpris.MediaPlayer2.mpv.instance")) {
-			if (YtMusic.mpvPlayer) return player === YtMusic.mpvPlayer;
-			// Use cached values instead of iterating
-			if (name === "org.mpris.MediaPlayer2.mpv" && _mpvInstanceCache.hasMpvInstance) return false;
-			// Drop ghost mpv.instance entries when base mpv exists
-			if (name.startsWith("org.mpris.MediaPlayer2.mpv.instance")) {
-				const hasAnyMeta = !!(player.trackTitle || player.trackArtist || (player.metadata?.["xesam:url"] ?? ""));
-				if (_mpvInstanceCache.hasMpvBase && !player.isPlaying && !hasAnyMeta) return false;
 			}
 		}
 		
@@ -797,21 +803,7 @@ Singleton {
 	property var activeTrack;
 
 	function _isYtMusicMpvRaw(player): bool {
-		if (!player) return false;
-		if (YtMusic.mpvPlayer && player === YtMusic.mpvPlayer) return true;
-		const id = (player.identity ?? "").toLowerCase();
-		const entry = (player.desktopEntry ?? "").toLowerCase();
-		const isMpv = (id === "mpv" || id.includes("mpv") || entry === "mpv" || entry.includes("mpv"));
-		if (!isMpv) return false;
-		const trackUrl = player.metadata?.["xesam:url"] ?? "";
-		if (trackUrl.includes("youtube.com") || trackUrl.includes("youtu.be")) return true;
-		// Fallback: match by title when YtMusic is active
-		if (YtMusic.currentVideoId || YtMusic.currentTitle) {
-			const ytTitle = _normTitle(YtMusic.currentTitle);
-			const pTitle = _normTitle(player.trackTitle);
-			if (ytTitle && pTitle && (pTitle.includes(ytTitle) || ytTitle.includes(pTitle))) return true;
-		}
-		return false;
+		return !!player && YtMusic._isOurMpv(player);
 	}
 
 	function _isYtMusicMpv(player): bool {
@@ -932,13 +924,7 @@ Singleton {
 		const viaNiri = CompositorService.niriNative;
 		if (!viaNiri)
 			NiriService.focusWindow(win.id);
-		browserNavProcess.command = ["bash", "-c", `
-			command -v wtype >/dev/null 2>&1 || exit 0
-			if [ "$3" = niri ]; then niri msg action focus-window --id "$1" >/dev/null 2>&1 || exit 0; fi
-			sleep 0.08
-			wtype -M shift -k "$2" >/dev/null 2>&1 || true
-			sleep 0.05
-		`, "_", String(win.id), direction === "previous" ? "p" : "n", viaNiri ? "niri" : "socket"];
+		browserNavProcess.command = [Directories.inir, "__media-browser-key", String(win.id), direction === "previous" ? "p" : "n", viaNiri ? "niri" : "socket"];
 		browserNavProcess.running = true;
 	}
 
@@ -1011,6 +997,7 @@ Singleton {
 		if (!player) return false;
 		if (!(Config.options?.ytmusic?.enable ?? false)) return false;
 		if (_isYtMusicMpv(player)) return true;
+		if (!root._isBrowserPlayer(player)) return false;
 		// Only consider browser YouTube players as YtMusic-related if titles match closely
 		if (!YtMusic.currentVideoId && !YtMusic.currentTitle) return false;
 		const trackUrl = player.metadata?.["xesam:url"] ?? "";
@@ -1024,9 +1011,22 @@ Singleton {
 		return pTitle.includes(ytTitle) || ytTitle.includes(pTitle);
 	}
 	
+	function _sameBrowserSession(bridge, player): bool {
+		if (!root._isBrowserPlayer(player) || player.dbusName === bridge.dbusName) return false;
+		const url = String(bridge.metadata?.["xesam:url"] ?? "");
+		const peerUrl = String(player.metadata?.["xesam:url"] ?? "");
+		if (url.length && peerUrl.length) return url === peerUrl;
+		const title = root._normTitle(bridge.trackTitle);
+		return title.length > 0 && title === root._normTitle(player.trackTitle)
+			&& bridge.length > 0 && player.length > 0
+			&& Math.abs(bridge.length - player.length) <= 3
+			&& Math.abs(bridge.position - player.position) <= 3;
+	}
+
 	// Filter YtMusic duplicates - keep only one YtMusic-related player
 	function _filterYtMusicDuplicates(playerList) {
 		if (!playerList || playerList.length === 0) return [];
+		if (!Config.options?.media?.filterDuplicatePlayers) return playerList.filter(player => player);
 		
 		let nonYtMusic = [];
 		let ytMusic = [];
@@ -1049,51 +1049,12 @@ Singleton {
 			ytMusic = [chosen];
 		}
 		
-		// Filter title/position duplicates from non-YtMusic players
-		let filtered = [];
-		let used = new Set();
-		
 		const allPlayers = [...ytMusic, ...nonYtMusic].filter(player => player);
-		for (let i = 0; i < allPlayers.length; i++) {
-			if (used.has(i)) continue;
-			const p1 = allPlayers[i];
-			if (!p1) continue;
-			let group = [i];
-			
-			for (let j = i + 1; j < allPlayers.length; j++) {
-				if (used.has(j)) continue;
-				const p2 = allPlayers[j];
-				if (!p2) continue;
-				
-				// Title similarity check
-				const titleMatch = p1.trackTitle && p2.trackTitle &&
-					(p1.trackTitle.includes(p2.trackTitle) || p2.trackTitle.includes(p1.trackTitle));
-
-				// Position/length similarity (same content, different players)
-				const posMatch = p1.length > 0 && p2.length > 0 &&
-					Math.abs(p1.position - p2.position) <= 3 &&
-					Math.abs(p1.length - p2.length) <= 3;
-
-				// Same source URL (e.g. a browser's native MPRIS player and
-				// plasma-browser-integration both registering the same Twitch/
-				// live-TV tab under different titles and no shared duration).
-				const url1 = p1.metadata?.["xesam:url"] ?? "";
-				const url2 = p2.metadata?.["xesam:url"] ?? "";
-				const urlMatch = url1.length > 0 && url1 === url2;
-
-				if (titleMatch || posMatch || urlMatch) {
-					group.push(j);
-				}
-			}
-			
-			// Choose player with cover art, or first one
-			let chosenIdx = group.find(idx => allPlayers[idx].trackArtUrl?.length > 0);
-			if (chosenIdx === undefined) chosenIdx = group[0];
-			filtered.push(allPlayers[chosenIdx]);
-			group.forEach(idx => used.add(idx));
-		}
-
-		return filtered;
+		return allPlayers.filter(player => {
+			if (player.dbusName !== "org.mpris.MediaPlayer2.plasma-browser-integration") return true;
+			const peers = allPlayers.filter(peer => root._sameBrowserSession(player, peer));
+			return peers.length !== 1 || (player.isPlaying && !peers[0].isPlaying);
+		});
 	}
 
 	Instantiator {
@@ -1110,7 +1071,6 @@ Singleton {
 					root.trackedPlayer = modelData;
 				}
 				// Rebuild player list when new player is added
-				root._updateMpvCache();
 				root._rebuildPlayerList();
 			}
 			Component.onDestruction: {
@@ -1131,7 +1091,6 @@ Singleton {
 				}
 				// Rebuild player list when player is removed (deferred to avoid accessing destroyed object)
 				Qt.callLater(() => {
-					root._updateMpvCache();
 					root._rebuildPlayerList();
 				});
 			}
@@ -1139,10 +1098,11 @@ Singleton {
 			function onPlaybackStateChanged() {
 				// Increment version to force activePlayer re-evaluation
 				root._playbackStateVersion++;
-				_streamMetadataRefresh.restart();
+				root._refreshStreamMetadata();
 				// Update tracked player if this one started playing
-				if (!root._manualPlayerSelection && modelData.isPlaying && root.trackedPlayer !== modelData && isRealPlayer(modelData)) {
+				if (modelData.playbackState === MprisPlaybackState.Playing && root.trackedPlayer !== modelData && isRealPlayer(modelData)) {
 					root.trackedPlayer = modelData;
+					root._manualPlayerSelection = false;
 				}
 				// Rebuild on playback state change (affects filtering)
 				root._rebuildPlayerList();
@@ -1153,7 +1113,10 @@ Singleton {
 				root._notePageTrack(modelData);
 				root._rebuildPlayerList();
 			}
-			function onMetadataChanged() { root._notePageTrack(modelData) }
+			function onMetadataChanged() {
+				root._notePageTrack(modelData)
+				root._rebuildPlayerList()
+			}
 
 			function onTrackArtUrlChanged() {
 				root._rebuildPlayerList();
@@ -1170,7 +1133,7 @@ Singleton {
 
 		function onTrackTitleChanged() {
 			root.updateTrack();
-			_streamMetadataRefresh.restart();
+			root._refreshStreamMetadata();
 		}
 
 		function onTrackArtistChanged() {
@@ -1271,7 +1234,7 @@ Singleton {
 	function _streamMatchScore(player: MprisPlayer, node): var {
 		if (!player || !node) return {identity: 0, total: 0};
 		const props = node.properties ?? {};
-		const meta = root._streamMetadataById[Number(node.id ?? 0)] ?? {};
+		const meta = root._streamMeta(node) ?? {};
 		const mediaName = String(meta.mediaName ?? props["media.name"] ?? "");
 		const title = String(player.trackTitle ?? "");
 		const titleKey = root._volumeKey(title);
@@ -1348,8 +1311,8 @@ Singleton {
 		const curBound = root._streamIsBound(current);
 		if (cBound !== curBound)
 			return cBound;
-		const cMeta = root._streamMetadataById[Number(candidate?.id ?? 0)] ?? {};
-		const curMeta = root._streamMetadataById[Number(current?.id ?? 0)] ?? {};
+		const cMeta = root._streamMeta(candidate) ?? {};
+		const curMeta = root._streamMeta(current) ?? {};
 		const cRunning = cMeta.state === "running";
 		const curRunning = curMeta.state === "running";
 		if (cRunning !== curRunning)
@@ -1363,7 +1326,7 @@ Singleton {
 
 	function _streamAppKey(node): string {
 		const props = node?.properties ?? {};
-		const meta = root._streamMetadataById[Number(node?.id ?? 0)] ?? {};
+		const meta = root._streamMeta(node) ?? {};
 		const key = root._volumeKey(meta.binary || props["application.process.binary"]
 			|| meta.appId || props["application.id"]
 			|| meta.appName || props["application.name"]
@@ -1373,8 +1336,8 @@ Singleton {
 
 	function streamIsActive(node): bool {
 		if (!root._streamIsBound(node)) return false;
-		const meta = root._streamMetadataById[Number(node?.id ?? 0)];
-		return !meta || meta.state === "running";
+		const meta = root._streamMeta(node);
+		return !meta || (root._nativeStreamMetadata && !meta.state) || meta.state === "running";
 	}
 
 	readonly property var mixerAppNodes: {
@@ -1597,11 +1560,14 @@ Singleton {
 		if (root._streamIsBound(node)) {
 			node.audio.volume = clamped;
 			const nodeId = Number(node.id ?? 0);
-			if (Number.isFinite(nodeId) && nodeId > 0)
+			// Native PipeWire writes channel volumes directly; do not race them
+			// with a wpctl process per slider movement. Retain the legacy fallback
+			// when native stream state or channel volumes are unavailable.
+			if ((!root._nativeStreamMetadata || !node.audio.volumes?.length) && Number.isFinite(nodeId) && nodeId > 0)
 				Quickshell.execDetached(["wpctl", "set-volume", String(nodeId), String(clamped)]);
 			return;
 		}
-		_streamMetadataRefresh.restart();
+		root._refreshStreamMetadata();
 		if (root.activePlayer && root.activePlayer.volumeSupported && root.activePlayer.canControl)
 			root.activePlayer.volume = clamped;
 	}
@@ -1622,9 +1588,20 @@ Singleton {
 		}
 	}
 
+	function stepPlayer(step: int): bool {
+		const list = selectablePlayers;
+		if (list.length < 2 || step === 0) return false;
+		const i = Math.max(0, list.indexOf(activePlayer));
+		const target = list[((i + step) % list.length + list.length) % list.length];
+		if (!target || target === activePlayer) return false;
+		__reverse = step < 0;
+		trackedPlayer = target;
+		_manualPlayerSelection = true;
+		return true;
+	}
+
 	function setActivePlayer(player: MprisPlayer): void {
-		// Only allow players that survived filtering
-		const filtered = (displayPlayers?.length ?? 0) > 0 ? displayPlayers : players;
+		const filtered = selectablePlayers;
 		let targetPlayer = player;
 		if (!targetPlayer || !filtered.includes(targetPlayer)) {
 			targetPlayer = filtered[0] ?? null;
@@ -1733,16 +1710,14 @@ Singleton {
 		}
 		/// Hand the controls to another player: `next`, `prev`, or part of its name (`spotify`, `firefox`)
 		function select(which: string): string {
-			const list = (root.displayPlayers?.length ?? 0) > 0 ? root.displayPlayers : root.players;
+			const list = root.selectablePlayers;
 			if (list.length === 0) return "no players";
 			const key = (which ?? "").toLowerCase();
-			let target = null;
 			if (key === "next" || key === "prev") {
-				const i = Math.max(0, list.indexOf(root.activePlayer));
-				target = list[(i + (key === "next" ? 1 : list.length - 1)) % list.length];
-			} else {
-				target = list.find(p => (p.dbusName ?? "").toLowerCase().includes(key) || (p.identity ?? "").toLowerCase().includes(key)) ?? null;
+				root.stepPlayer(key === "next" ? 1 : -1);
+				return root.activePlayer?.dbusName ?? "";
 			}
+			const target = list.find(p => (p.dbusName ?? "").toLowerCase().includes(key) || (p.identity ?? "").toLowerCase().includes(key)) ?? null;
 			if (!target) return `no player matches "${which}"`;
 			root.setActivePlayer(target);
 			return root.activePlayer?.dbusName ?? "";

@@ -16,6 +16,10 @@ Open Overview (`Super+Space`) and type. Actions show up next to your apps. A pre
 | `:` | Emoji |
 | `?` | Web search |
 
+You can find an app by its displayed name, original name, executable, desktop ID, generic name or keywords. Direct matches come first in both search modes. With Levenshtein enabled, the launcher also tries nearby spellings when it finds no direct match.
+
+Type `12+34` or `2 km to m` to calculate or convert units. For expressions without digits, use the calculator prefix, as in `=pi`.
+
 Any action can also run from a keybind or a script: `inir globalActions run <id>`. See [IPC.md](IPC.md).
 
 ## Categories
@@ -55,7 +59,7 @@ Use the id in the first column with `inir globalActions run`.
 | `change-wallpaper` | Change Wallpaper (Grid) | Open the grid wallpaper picker |
 | `wallpaper-coverflow` | Change Wallpaper (Coverflow) | Open the coverflow wallpaper picker |
 | `random-wallpaper` | Random Wallpaper (Konachan) | Set a random wallpaper from Konachan |
-| `style-material` to `style-cookie` | Style: ... | Switch the Global Style: `material`, `cards`, `aurora`, `inir`, `angel`, `regalia`, `zzz`, `editorial` or `cookie` |
+| `style-material` to `style-cookie` | Style: ... | Switch the Global Style: `material`, `cards`, `aurora`, `liquid`, `inir`, `angel`, `regalia`, `zzz`, `editorial` or `cookie` |
 | `frame-music` | Frame Music | Toggle music on the iRiS frame (iRiS only) |
 | `edge-music` | Edge Music | Toggle the Organic Edge music wave (iRiS only) |
 

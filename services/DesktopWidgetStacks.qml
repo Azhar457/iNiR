@@ -31,11 +31,14 @@ Singleton {
     readonly property var intervals: [10, 20, 30, 60, 300]
     readonly property int defaultInterval: 20
     readonly property string prefix: "stack:"
+    readonly property bool jayGeometryDemand: CompositorService.isJay && root.live && (root.stacks ?? []).some(stack => stack.rotate)
+    onJayGeometryDemandChanged: CompositorService.setJayGeometryConsumer("widgetStacks", root.jayGeometryDemand)
 
     // Stacks are a family's own faces, so they live while every widget wears them: its face or another design its
     // faces draw (`faces` in `widgetDesign`: Prism in iRiS), whose pages turn in the same face (11-08: under Prism a
     // widget dropped on another was pushed aside).
     readonly property var _design: Plugins.manifests[Plugins.active]?.widgetDesign ?? ({})
+    readonly property bool familySupportsStacks: Boolean(root._design.face)
     readonly property bool live: {
         void Config.revision
         const face = root._design.face ?? ""
@@ -203,7 +206,7 @@ Singleton {
             return common[0]
         }
         const key = root.prefix + id
-        for (const record of (Config.options?.background?.widgets?.outputOverrides ?? [])) {
+        for (const record of DesktopWidgetLayout.records) {
             const size = record?.widgets?.[key]?.["sizeClass"]
             if (size !== undefined && fit(size) !== size)
                 DesktopWidgetLayout.setValue(String(record.output), key, "sizeClass", fit(size))
@@ -271,7 +274,7 @@ Singleton {
             // Turning pages nobody can see is a redraw for nothing.
             if (root.pagesOn(name, stack.id).length >= 2 && WidgetPowerManager.widgetsActiveForOutput(name)
                     && Wallpapers.videoMotionAllowedOn(name)
-                    && !(CompositorService.isNiri && NiriService.activeWorkspaceCovers(name)))
+                    && !CompositorService.activeWorkspaceCovers(name))
                 return name
         }
         return ""
@@ -367,9 +370,12 @@ Singleton {
         const updates = ({})
         if (Config.getNestedValue("background.widgets." + key + "." + own, "auto") !== "auto")
             updates["background.widgets." + key + "." + own] = "auto"
-        if (Object.keys(updates).length > 0)
+        if (Object.keys(updates).length > 0) {
+            DesktopEditHistory.trackBasePaths(Object.keys(updates))
             Config.setNestedValues(updates)
-        for (const record of (Config.options?.background?.widgets?.outputOverrides ?? [])) {
+        }
+        for (const record of DesktopWidgetLayout.records) {
+            if (DesktopWidgetLayout.isLockScope(record.output)) continue
             const value = record?.widgets?.[key]?.[own]
             if (value !== undefined && value !== "auto")
                 DesktopWidgetLayout.setValue(String(record.output), key, own, "auto")

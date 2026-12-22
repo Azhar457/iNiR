@@ -45,7 +45,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
     [hyprpicker]="hyprpicker" [playerctl]="playerctl" [notify-send]="libnotify-bin"
     [flock]="util-linux" [wlsunset]="wlsunset" [easyeffects]="easyeffects"
     [cava]="cava" [qalc]="qalc" [yt-dlp]="yt-dlp" [socat]="socat"
-    [brightnessctl]="brightnessctl" [slurp]="slurp" [wf-recorder]="wf-recorder"
+    [brightnessctl]="brightnessctl" [slurp]="slurp" [gpu-screen-recorder]="gpu-screen-recorder-cli"
     [ffmpeg]="ffmpeg" [swappy]="swappy" [tesseract]="tesseract-ocr"
     [blueman-manager]="blueman" [kwriteconfig6]="libkf6config-bin" [ddcutil]="ddcutil"
     [nm-connection-editor]="network-manager-gnome" [xdg-settings]="xdg-utils" [mpv]="mpv"
@@ -55,7 +55,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
     [ocr-jpn]="tesseract-ocr-jpn" [ocr-jpn-vert]="tesseract-ocr-jpn-vert"
     [ocr-chi-sim]="tesseract-ocr-chi-sim" [ocr-chi-sim-vert]="tesseract-ocr-chi-sim-vert"
     [ocr-chi-tra]="tesseract-ocr-chi-tra" [ocr-chi-tra-vert]="tesseract-ocr-chi-tra-vert"
-    [plasma-integration]="plasma-integration" [font-noto-color-emoji]="fonts-noto-color-emoji"
+    [plasma-integration]="plasma-integration" [kde-cli-tools]="kde-cli-tools" [font-noto-color-emoji]="fonts-noto-color-emoji"
   )
 
   _deb_miss_cmds=()
@@ -75,7 +75,7 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
 
   for cmd in "${_deb_miss_cmds[@]}"; do
     case "$cmd" in
-      awww|awww-daemon|gowall|missioncenter|songrec|xwayland-satellite|niri-session)
+      awww|awww-daemon|gowall|missioncenter|songrec|xwayland-satellite|niri-session|gpu-screen-recorder)
         [[ " ${_deb_special_cmds[*]} " == *" ${cmd} "* ]] || _deb_special_cmds+=("$cmd")
         ;;
       checkupdates|go)
@@ -134,6 +134,10 @@ if [[ -n "${ONLY_MISSING_DEPS:-}" ]]; then
       fi
       rm -rf "$_gowall_build"
     fi
+  fi
+
+  if [[ " ${_deb_special_cmds[*]} " == *" gpu-screen-recorder "* ]]; then
+    provider_gpu-screen-recorder || _deb_unresolved+=("gpu-screen-recorder")
   fi
 
   # The remaining special providers already have mature paths later in the full
@@ -387,7 +391,6 @@ fi
 DEBIAN_SCREENCAPTURE_PKGS=(
   grim
   slurp
-  wf-recorder
   imagemagick
   ffmpeg
   tesseract-ocr
@@ -412,6 +415,8 @@ DEBIAN_FONT_PKGS=(
   fontconfig
   # KDE platform theme: Qt apps follow the shell colors (doctor checks for it).
   plasma-integration
+  # keditfiletype: the Open With dialogs of KDE apps (doctor checks for it).
+  kde-cli-tools
   fonts-dejavu
   fonts-liberation
   fonts-noto-color-emoji
@@ -478,7 +483,7 @@ install_packages() {
   local description="$2"
   local -n pkgs="$pkg_array_name"
 
-  filter_available_packages "$pkg_array_name"
+  filter_available_packages "$pkg_array_name" || return $?
 
   if [[ ${#pkgs[@]} -eq 0 ]]; then
     log_warning "No ${description} available in current repositories, skipping"
@@ -526,6 +531,7 @@ fi
 
 if ${INSTALL_SCREENCAPTURE:-true}; then
   install_packages DEBIAN_SCREENCAPTURE_PKGS "screen capture packages"
+  provider_gpu-screen-recorder || log_warning "GPU Screen Recorder unavailable; screen recording stays off"
 fi
 
 if ${INSTALL_FONTS:-true}; then

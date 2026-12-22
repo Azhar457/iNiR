@@ -115,6 +115,21 @@ Singleton {
         pluginTranslationReader.beginLoad(locale, generation);
     }
 
+    // Catalogues are flat maps of translated strings. Preserve their identity
+    // when a scan returns the same content, regardless of file key order.
+    // Every tr() binding depends on activeTranslations, so publishing an
+    // identical object would unnecessarily invalidate the entire shell.
+    function sameCatalogue(a: var, b: var): bool {
+        const keys = Object.keys(a);
+        if (keys.length !== Object.keys(b).length)
+            return false;
+        for (const key of keys) {
+            if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key])
+                return false;
+        }
+        return true;
+    }
+
     function finishLoad(locale) {
         if (!root._pendingTranslationsReady || !root._pendingGeneratedReady || !root._pendingPluginsReady)
             return;
@@ -127,9 +142,12 @@ Singleton {
                     combined[key] = primary[key];
             }
 
-            root.translations = root._pendingTranslations;
-            root.generatedTranslations = root._pendingGeneratedTranslations;
-            root.activeTranslations = combined;
+            if (!root.sameCatalogue(root.translations, primary))
+                root.translations = primary;
+            if (!root.sameCatalogue(root.generatedTranslations, root._pendingGeneratedTranslations))
+                root.generatedTranslations = root._pendingGeneratedTranslations;
+            if (!root.sameCatalogue(root.activeTranslations, combined))
+                root.activeTranslations = combined;
             root.loadedLanguageCode = locale;
         } else {
             root._reloadQueued = true;
@@ -235,6 +253,15 @@ Singleton {
         return translation;
     }
 
+    // A label that may end in a number or a size ("Focus workspace 3", "Shrink column 10%", "Column width 800 px"): its own key first, else
+    // its words with %1 where the number stands, so one key covers every number.
+    function trLabel(text) {
+        const key = String(text ?? "")
+        if (!key || root?.activeTranslations?.hasOwnProperty(key)) return root.tr(key)
+        const numbered = key.match(/^(.+ )(\d+(?:%| px)?)$/)
+        return numbered ? root.tr(numbered[1] + "%1").arg(numbered[2]) : key
+    }
+
     function languageDisplayName(locale) {
         const names = {
             "ar_SA": "العربية",
@@ -307,6 +334,9 @@ Singleton {
             }
         }
     }
+    // Settings' own window first asks for a string after Config is ready: no change comes, and without the scan the
+    // base catalogue was never read there (only plugins' strings were translated).
+    Component.onCompleted: if (Config.ready) scanDefer.start()
 
     component TranslationReader: FileView {
         id: translationReader

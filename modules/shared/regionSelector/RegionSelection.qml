@@ -16,7 +16,7 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.namespace: "quickshell:regionSelector"
     WlrLayershell.layer: WlrLayer.Overlay
-    WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+    WlrLayershell.keyboardFocus: PolkitService.active ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
     exclusionMode: ExclusionMode.Ignore
     anchors {
         left: true
@@ -101,28 +101,14 @@ PanelWindow {
     property color onBorderColor: root.useIris ? FamilyStyle.onMedia
         : Appearance.inirEverywhere ? Appearance.inir.colText
         : Appearance.auroraEverywhere ? Appearance.colors.colOnLayer0 : Appearance.colors.colScrim
-    readonly property var windows: useNiri
-        ? (NiriService.windows || [])
-        : [...HyprlandData.windowList].sort((a, b) => {
-            // Sort floating=true windows before others
-            if (a.floating === b.floating) return 0;
-            return a.floating ? -1 : 1;
-        })
-    readonly property var layers: useNiri ? ({}) : HyprlandData.layers
+    readonly property var windows: useNiri ? (NiriService.windows || []) : []
     readonly property real falsePositivePreventionRatio: 0.5
 
-    readonly property var hyprlandMonitor: CompositorService.isHyprland ? null : null // Disabled for Niri
-    readonly property real monitorScale: root.useNiri
-        ? ((NiriService.displayScales && NiriService.displayScales[screen.name] !== undefined)
-            ? NiriService.displayScales[screen.name]
-            : 1)
-        : (hyprlandMonitor ? hyprlandMonitor.scale : 1)
-    readonly property real monitorOffsetX: root.useNiri ? 0 : (hyprlandMonitor ? hyprlandMonitor.x : 0)
-    readonly property real monitorOffsetY: root.useNiri ? 0 : (hyprlandMonitor ? hyprlandMonitor.y : 0)
-    property int activeWorkspaceId: root.useNiri 
-        ? (NiriService.focusedWorkspaceIndex ?? 0)
-        : (hyprlandMonitor && hyprlandMonitor.activeWorkspace ? hyprlandMonitor.activeWorkspace.id : 0)
+    readonly property real monitorScale: root.useNiri && NiriService.displayScales?.[screen.name] !== undefined
+        ? NiriService.displayScales[screen.name]
+        : 1
     property string screenshotPath: `${root.screenshotDir}/image-${screen.name}`
+    readonly property var shotWindow: GlobalStates.regionSelectorWholeScreen ? GlobalStates.regionSelectorWindow : null
     property bool screenshotReady: false
     property real dragStartX: 0
     property real dragStartY: 0
@@ -163,43 +149,9 @@ PanelWindow {
             return regions
         }
 
-        return RegionFunctions.filterWindowRegionsByLayers(
-            root.windows.filter(w => w.workspace.id === root.activeWorkspaceId),
-            root.layerRegions
-        ).map(window => {
-            return {
-                at: [window.at[0] - root.monitorOffsetX, window.at[1] - root.monitorOffsetY],
-                size: [window.size[0], window.size[1]],
-                class: window.class,
-                title: window.title,
-            }
-        })
+        return []
     }
-    readonly property list<var> layerRegions: {
-        if (root.useNiri)
-            return [];
-
-        const layersOfThisMonitor = root.layers[root.hyprlandMonitor.name]
-        const topLayers = layersOfThisMonitor?.levels["2"]
-        if (!topLayers) return [];
-        const nonBarTopLayers = topLayers
-            .filter(layer => !(layer.namespace.includes(":bar") || layer.namespace.includes(":verticalBar") || layer.namespace.includes(":dock")))
-            .map(layer => {
-            return {
-                at: [layer.x, layer.y],
-                size: [layer.w, layer.h],
-                namespace: layer.namespace,
-            }
-        })
-        const offsetAdjustedLayers = nonBarTopLayers.map(layer => {
-            return {
-                at: [layer.at[0] - root.monitorOffsetX, layer.at[1] - root.monitorOffsetY],
-                size: layer.size,
-                namespace: layer.namespace,
-            }
-        });
-        return offsetAdjustedLayers;
-    }
+    readonly property list<var> layerRegions: []
 
     property bool isCircleSelection: (root.selectionMode === RegionSelection.SelectionMode.Circle)
     property bool enableWindowRegions: (Config.options?.regionSelector?.targetRegions?.windows ?? true) && !isCircleSelection
@@ -301,7 +253,7 @@ PanelWindow {
     Process {
         id: screenshotProc
         running: false
-        command: ["bash", "-c", `mkdir -p '${StringUtils.shellSingleQuoteEscape(root.screenshotDir)}' && grim -o '${StringUtils.shellSingleQuoteEscape(root.screen.name)}' '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}'`]
+        command: ["bash", "-c", `mkdir -p '${StringUtils.shellSingleQuoteEscape(root.screenshotDir)}' && grim ${root.shotWindow ? "-T '" + StringUtils.shellSingleQuoteEscape(root.shotWindow.key) + "'" : "-o '" + StringUtils.shellSingleQuoteEscape(root.screen.name) + "'"} '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}'`]
         onExited: (exitCode, exitStatus) => {
             root.captured = true
             if (exitCode !== 0) {
@@ -319,7 +271,7 @@ PanelWindow {
     Process {
         id: checkRecordingProc
         running: isRecording
-        command: [Directories.recorderPidsScriptPath]
+        command: Directories.recorderPidsCommand
         onExited: (exitCode, exitStatus) => {
             root.preparationDone = !screenshotProc.running
             root.recordingShouldStop = (exitCode === 0);
@@ -329,8 +281,17 @@ PanelWindow {
     onPreparationDoneChanged: {
         if (!preparationDone) return;
         if (root.isRecording && root.recordingShouldStop) {
-            Quickshell.execDetached([Directories.recordScriptPath, "--stop"]);
+            Quickshell.execDetached(Directories.recordCommand.concat(["--stop"]));
             root.dismiss();
+            return;
+        }
+        if (GlobalStates.regionSelectorWholeScreen) {
+            if (root.screenshotReady && root.shotWindow)
+                root.snipWindow();
+            else if (root.screenshotReady)
+                root.snipFullscreen();
+            else
+                root.dismiss();
             return;
         }
         Qt.callLater(() => { root.visible = true; });
@@ -380,28 +341,21 @@ PanelWindow {
         const ry = Math.round(root.regionY * root.monitorScale);
         const rw = Math.round(root.regionWidth * root.monitorScale);
         const rh = Math.round(root.regionHeight * root.monitorScale);
+        // A window shot is the window's own image already: it is kept whole.
         const cropBase = `magick '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' `
-            + `-crop ${rw}x${rh}+${rx}+${ry}`
+            + (root.shotWindow ? "" : `-crop ${rw}x${rh}+${rx}+${ry}`)
         const cropToStdout = `${cropBase} -`
         const cropInPlace = `${cropBase} '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}'`
         const cleanup = `rm '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}'`
-        // wf-recorder takes slurp's geometry: logical units in the global layout, not this
+        // GPU Screen Recorder takes slurp's geometry: logical units in the global layout, not this
         // output's physical pixels (#304: off on a second monitor or at any scale but 1).
         const outputLogical = root.useNiri ? NiriService.outputs?.[root.screen.name]?.logical : null
-        const recordX = Math.round(root.regionX + (outputLogical?.x ?? root.monitorOffsetX))
-        const recordY = Math.round(root.regionY + (outputLogical?.y ?? root.monitorOffsetY))
+        const recordX = Math.round(root.regionX + (outputLogical?.x ?? root.screen.x))
+        const recordY = Math.round(root.regionY + (outputLogical?.y ?? root.screen.y))
         const slurpRegion = `${recordX},${recordY} ${Math.round(root.regionWidth)}x${Math.round(root.regionHeight)}`
         const screenshotSaveDir = StringUtils.shellSingleQuoteEscape(Directories.screenshotsPath)
-        const uploadAndGetUrl = (filePath) => {
-            const escaped = StringUtils.shellSingleQuoteEscape(filePath)
-            const primary = `curl -s --max-time 15 -F reqtype=fileupload -F time=1h -F fileToUpload=@'${escaped}' '${root.fileUploadApiEndpoint}'`
-            const fallback1 = `curl -s --max-time 15 -F reqtype=fileupload -F fileToUpload=@'${escaped}' '${root.fileUploadApiFallback}'`
-            const fallback2 = `curl -sf --max-time 10 -F file=@'${escaped}' '${root.fileUploadApiFallback2}'`
-            // Try primary, then fallback1, then fallback2 if all fail or return empty/non-URL response
-            return `url=$(${primary} 2>/dev/null); if [[ -z "$url" || "$url" != http* ]]; then url=$(${fallback1}); fi; if [[ -z "$url" || "$url" != http* ]]; then url=$(${fallback2}); fi; echo "$url"`
-        }
         const annotationCommand = `${(Config.options?.regionSelector?.annotation?.useSatty ?? false) ? "satty" : "swappy"} -f -`;
-        const clipboardCopy = StringUtils.shellSingleQuoteEscape(Quickshell.shellPath("scripts/clipboard-copy.sh"));
+        const clipboardCopy = "'" + StringUtils.shellSingleQuoteEscape(Directories.inir) + "' __clipboard-copy";
         // Words in the notification, the folder by its name: the full path read as a log line in the Island.
         const savedIn = String(Directories.screenshotsPath).replace(/\/+$/, "").split("/").pop()
         const copiedTitle = StringUtils.shellSingleQuoteEscape(Translation.tr("Screenshot copied"))
@@ -410,7 +364,8 @@ PanelWindow {
             // The shot lands whole: written beside it as a hidden part, then renamed, so the Shelf and the Island
             // never read a half-written PNG ("Unsupported image format").
             case RegionSelection.SnipAction.Copy:
-                snipProc.command = ["bash", "-c", `_dir='${screenshotSaveDir}' && mkdir -p "$_dir" && _ss="$_dir/$(date +'${StringUtils.shellSingleQuoteEscape(root.screenshotNameFormat)}').png" && _part="$_dir/.$(basename "$_ss").part" && ${cropToStdout} | tee "$_part" | '${clipboardCopy}' && mv -f "$_part" "$_ss" && printf '%s' "$_ss" | '${clipboardCopy}' --primary && ${cleanup} && notify-send '${copiedTitle}' '${copiedBody}' -a Screenshot -i camera-photo -t 3000`]
+                Audio.playEvent("screenshot")
+                snipProc.command = ["bash", "-c", `_dir='${screenshotSaveDir}' && mkdir -p "$_dir" && _ss="$_dir/$(date +'${StringUtils.shellSingleQuoteEscape(root.screenshotNameFormat)}').png" && _part="$_dir/.$(basename "$_ss").part" && ${cropToStdout} | tee "$_part" | ${clipboardCopy} --type image/png && mv -f "$_part" "$_ss" && printf '%s' "$_ss" | ${clipboardCopy} --primary && ${cleanup} && notify-send '${copiedTitle}' '${copiedBody}' -a Screenshot -i camera-photo -t 3000`]
                 break;
             case RegionSelection.SnipAction.Edit:
                 if (Config.options?.regionSelector?.annotation?.useNativeEditor ?? true) {
@@ -423,30 +378,34 @@ PanelWindow {
                 snipProc.command = ["bash", "-c", `${cropToStdout} | ${annotationCommand} && ${cleanup}`]
                 break;
             case RegionSelection.SnipAction.Search:
-                snipProc.command = ["bash", "-c", `${cropInPlace} && uploaded_url="$(${uploadAndGetUrl(root.screenshotPath)})"; if [[ -n "$uploaded_url" && "$uploaded_url" == http* ]]; then xdg-open "${root.effectiveImageSearchEngineBaseUrl}$uploaded_url"; else notify-send "Image search failed" "Could not upload the image for reverse search" -a "Image Search" -i image; fi; ${cleanup}`]
+                // Endpoints (Config), the search base and the file go in as $1..$5: none of them is script text.
+                // Try primary, then fallback1, then fallback2 if all fail or return empty/non-URL response.
+                snipProc.command = ["bash", "-c", `${cropInPlace} && uploaded_url="$(url=$(curl -s --max-time 15 -F reqtype=fileupload -F time=1h -F fileToUpload=@"$5" "$1" 2>/dev/null); if [[ -z "$url" || "$url" != http* ]]; then url=$(curl -s --max-time 15 -F reqtype=fileupload -F fileToUpload=@"$5" "$2"); fi; if [[ -z "$url" || "$url" != http* ]]; then url=$(curl -sf --max-time 10 -F file=@"$5" "$3"); fi; echo "$url")"; if [[ -n "$uploaded_url" && "$uploaded_url" == http* ]]; then xdg-open "$4$uploaded_url"; else notify-send "Image search failed" "Could not upload the image for reverse search" -a "Image Search" -i image; fi; ${cleanup}`,
+                    "_", root.fileUploadApiEndpoint, root.fileUploadApiFallback, root.fileUploadApiFallback2,
+                    root.effectiveImageSearchEngineBaseUrl, root.screenshotPath]
                 break;
             case RegionSelection.SnipAction.CharRecognition: {
                 const ocrLanguage = String(Config.options?.regionSelector?.ocrLanguage ?? "auto");
-                const ocrRunner = StringUtils.shellSingleQuoteEscape(Quickshell.shellPath("scripts/ocr-runner.sh"));
+                const ocrRunner = "'" + StringUtils.shellSingleQuoteEscape(Directories.inir) + "' __ocr";
                 const japaneseLookup = Config.options?.regionSelector?.japaneseLookup?.enabled ?? true;
                 if (japaneseLookup && (ocrLanguage === "jpn" || ocrLanguage === "jpn_vert" || ocrLanguage.startsWith("jpn+"))) {
                     japaneseOcrProc.lookupX = root.regionX;
                     japaneseOcrProc.lookupY = root.regionY;
                     japaneseOcrProc.lookupWidth = root.regionWidth;
                     japaneseOcrProc.lookupHeight = root.regionHeight;
-                    japaneseOcrProc.command = ["bash", "-c", `${cropInPlace} && '${ocrRunner}' '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' '${StringUtils.shellSingleQuoteEscape(ocrLanguage)}'; _ocr_status=$?; ${cleanup}; exit $_ocr_status`];
+                    japaneseOcrProc.command = ["bash", "-c", `${cropInPlace} && ${ocrRunner} '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' '${StringUtils.shellSingleQuoteEscape(ocrLanguage)}'; _ocr_status=$?; ${cleanup}; exit $_ocr_status`];
                     root.visible = false;
                     japaneseOcrProc.running = true;
                     return;
                 }
-                snipProc.command = ["bash", "-c", `${cropInPlace} && { '${ocrRunner}' '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' '${StringUtils.shellSingleQuoteEscape(ocrLanguage)}' | tee >('${clipboardCopy}' --primary) | '${clipboardCopy}'; _ocr_status=\${PIPESTATUS[0]}; ${cleanup}; if (( _ocr_status == 0 )); then notify-send "Text recognized" "OCR text copied to clipboard" -a "OCR" -i edit-find -t 3000; else notify-send "OCR failed" "The selected OCR language is unavailable or recognition failed" -a "OCR" -i dialog-error -t 4000; exit \$_ocr_status; fi; }`];
+                snipProc.command = ["bash", "-c", `${cropInPlace} && { ${ocrRunner} '${StringUtils.shellSingleQuoteEscape(root.screenshotPath)}' '${StringUtils.shellSingleQuoteEscape(ocrLanguage)}' | tee >(${clipboardCopy} --primary) | ${clipboardCopy}; _ocr_status=\${PIPESTATUS[0]}; ${cleanup}; if (( _ocr_status == 0 )); then notify-send "Text recognized" "OCR text copied to clipboard" -a "OCR" -i edit-find -t 3000; else notify-send "OCR failed" "The selected OCR language is unavailable or recognition failed" -a "OCR" -i dialog-error -t 4000; exit \$_ocr_status; fi; }`];
                 break;
             }
             case RegionSelection.SnipAction.Record:
-                snipProc.command = ["bash", "-c", `${Directories.recordScriptPath} --region '${slurpRegion}'`]
+                snipProc.command = Directories.recordCommand.concat(["--region", slurpRegion, "--output", root.screen.name])
                 break;
             case RegionSelection.SnipAction.RecordWithSound:
-                snipProc.command = ["bash", "-c", `${Directories.recordScriptPath} --region '${slurpRegion}' --sound`]
+                snipProc.command = Directories.recordCommand.concat(["--region", slurpRegion, "--output", root.screen.name, "--sound"])
                 break;
             default:
                 root.dismiss();
@@ -462,6 +421,14 @@ PanelWindow {
     }
 
     // Capture the whole screen with the current action (no region drawing).
+    function snipWindow() {
+        root.dragStartX = 0;
+        root.dragStartY = 0;
+        root.draggingX = root.shotWindow.size[0];
+        root.draggingY = root.shotWindow.size[1];
+        root.snip();
+    }
+
     function snipFullscreen() {
         root.dragStartX = 0;
         root.dragStartY = 0;
@@ -487,9 +454,8 @@ PanelWindow {
                 const recognized = (japaneseOcrOut.text ?? "").trim();
                 japaneseOcrProc.recognizedText = recognized;
                 if (recognized.length > 0) {
-                    const clipboardCopy = Quickshell.shellPath("scripts/clipboard-copy.sh");
-                    Quickshell.execDetached([clipboardCopy, recognized]);
-                    Quickshell.execDetached([clipboardCopy, "--primary", recognized]);
+                    Quickshell.execDetached([Directories.inir, "__clipboard-copy", "--", recognized]);
+                    Quickshell.execDetached([Directories.inir, "__clipboard-copy", "--primary", "--", recognized]);
                     JapaneseDictionary.lookupText(recognized, root.screen.name, japaneseOcrProc.lookupX, japaneseOcrProc.lookupY, japaneseOcrProc.lookupWidth, japaneseOcrProc.lookupHeight);
                 }
             }
@@ -530,7 +496,7 @@ PanelWindow {
     Rectangle {
         anchors.fill: parent
         color: "transparent"
-        opacity: root.captured ? 1 : 0
+        opacity: root.captured && !GlobalStates.regionSelectorWholeScreen ? 1 : 0
 
         Image {
             anchors.fill: parent

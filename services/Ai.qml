@@ -37,6 +37,21 @@ Singleton {
     readonly property string interfaceRole: "interface"
     readonly property string apiKeyEnvVarName: "API_KEY"
 
+    property string _opencodeSessionId: ""
+
+    function _opencodeSessionKey(): string {
+        if (root._opencodeSessionId.length === 0) {
+            root._opencodeSessionId = "inir-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10)
+        }
+        return root._opencodeSessionId
+    }
+
+    function _isOpenCodeTarget(model): bool {
+        const providerId = model?.provider_id ?? ""
+        if (providerId === "opencode-zen" || providerId === "opencode-go") return true
+        return String(model?.endpoint ?? "").includes("opencode.ai")
+    }
+
     signal responseFinished()
 
     /// Shared multi-provider AI service. It supports Gemini, OpenAI-compatible chat and Responses APIs, Mistral and
@@ -242,19 +257,11 @@ Singleton {
         return (root.apiKeys[model.key_id]?.length ?? 0) > 0
     }
 
-    function publicCredentialForModel(model): string {
-        // OpenCode itself uses the literal public credential for Zen's free
-        // catalog when no private account key is configured.
-        if ((model?.provider_id ?? "") === "opencode-zen" && model?.free === true)
-            return "public"
-        return ""
-    }
-
+    // Zen's keyless free lane answers only OpenCode itself ("Free models work in OpenCode"), so every Zen model needs a key.
     function credentialForModel(model): string {
         if (!model?.requires_key) return ""
         if (!root.apiKeysLoaded) return ""
-        const stored = root.apiKeys[model.key_id] ?? ""
-        return stored.length > 0 ? stored : root.publicCredentialForModel(model)
+        return root.apiKeys[model.key_id] ?? ""
     }
 
     function modelCanRun(model): bool {
@@ -968,7 +975,6 @@ Singleton {
         }
     }
 
-    property string requestScriptFilePath: "/tmp/quickshell/ai/request.sh"
     property string pendingFilePath: ""
 
     function ensureInitialized(): void {
@@ -1251,21 +1257,10 @@ Singleton {
         }
     }
 
-    function authorizationHeaderForModel(model, strategy): string {
-        if (!model?.requires_key) return ""
-        switch (model.auth_scheme ?? "strategy") {
-        case "none":
-        case "gemini-query":
-            return ""
-        case "bearer":
-            return `-H "Authorization: Bearer \$\{${root.apiKeyEnvVarName}\}"`
-        case "anthropic":
-            return `-H "x-api-key: \$\{${root.apiKeyEnvVarName}\}" -H "anthropic-version: 2023-06-01"`
-        case "gemini-header":
-            return `-H "x-goog-api-key: \$\{${root.apiKeyEnvVarName}\}"`
-        default:
-            return strategy.buildAuthorizationHeader(root.apiKeyEnvVarName)
-        }
+    function authenticationForModel(model, strategy): string {
+        if (!model?.requires_key) return "none"
+        const scheme = model.auth_scheme ?? "strategy"
+        return scheme === "strategy" ? strategy.authScheme : scheme
     }
 
     function printTemperature() {
@@ -1281,18 +1276,22 @@ Singleton {
         root.tokenCount.input = -1;
         root.tokenCount.output = -1;
         root.tokenCount.total = -1;
-    }
-
-    FileView {
-        id: requesterScriptFile
+        root._opencodeSessionId = ""
     }
 
     Process {
         id: requester
-        property list<string> baseCommand: ["bash"]
+        property string requestPayload: ""
+        command: [Directories.inir, "__ai-request"]
+        onStarted: {
+            requester.write(requester.requestPayload)
+            requester.requestPayload = ""
+            requester.stdinEnabled = false
+        }
         property AiMessageData message
         property ApiStrategy currentStrategy
         property int httpStatus: 0
+        property bool cancelled: false
 
         property bool _restartQueued: false
 
@@ -1327,8 +1326,7 @@ Singleton {
                 return
             }
 
-            // Resolve the stored provider key first. Zen free models use the
-            // same public credential fallback as the official OpenCode client.
+            // Resolve the stored provider key first.
             if (model?.requires_key && !KeyringStorage.loaded) {
                 KeyringStorage.fetchKeyringData()
                 root._pendingRequest = true
@@ -1350,6 +1348,7 @@ Singleton {
             }
             requester.currentStrategy.reset()
             requester.httpStatus = 0
+            requester.cancelled = false
 
             // Replace the environment object so a key from the previous model
             // cannot survive a switch to a local or differently keyed provider.
@@ -1367,6 +1366,9 @@ Singleton {
             let requestHeaders = {
                 "Content-Type": "application/json",
             }
+            if (root._isOpenCodeTarget(model)) {
+                requestHeaders["x-opencode-session"] = root._opencodeSessionKey()
+            }
             
             /* Create local message object */
             requester.message = root.aiMessageComponent.createObject(root, {
@@ -1381,53 +1383,24 @@ Singleton {
             root.messageIDs = [...root.messageIDs, id];
             root.messageByID[id] = requester.message;
 
-            /* Build header string for curl */ 
-            let headerString = Object.entries(requestHeaders)
-                .filter(([k, v]) => v && v.length > 0)
-                .map(([k, v]) => `-H '${k}: ${v}'`)
-                .join(' ');
-
-            // console.log("Request headers: ", JSON.stringify(requestHeaders));
-            // console.log("Header string: ", headerString);
-
-            /* Get authorization header from strategy. Only send it when the
-               model actually uses a key — otherwise the API_KEY env var is
-               unset and we'd send an empty `Authorization: Bearer `, which
-               local/keyless endpoints (e.g. Ollama) reject with a missing-auth
-               error. */
-            const authHeader = root.authorizationHeaderForModel(model, requester.currentStrategy)
-
-            /* Script shebang */
-            const scriptShebang = "#!/usr/bin/env bash\n";
-
-            /* Create extra setup when there's an attached file */
-            let scriptFileSetupContent = ""
+            let attachment = ""
             if (root.pendingFilePath && root.pendingFilePath.length > 0) {
-                requester.message.localFilePath = root.pendingFilePath;
-                scriptFileSetupContent = requester.currentStrategy.buildScriptFileSetup(root.pendingFilePath);
+                requester.message.localFilePath = root.pendingFilePath
+                if (model.api_format === "gemini")
+                    attachment = CF.FileUtils.trimFileProtocol(root.pendingFilePath)
                 root.pendingFilePath = ""
             }
 
-            /* Create command string. The payload goes through the printf
-               builtin into curl's stdin: as a curl argument it hits the
-               kernel's per-argument exec limit (~128 KiB) on large payloads
-               (e.g. get_shell_config output), killing the request silently. */
-            let scriptRequestContent = ""
-            const curlStatusToken = String.fromCharCode(37) + "{http_code}"
-            scriptRequestContent += `printf '%s' '${CF.StringUtils.shellSingleQuoteEscape(JSON.stringify(data))}'`
-                + ` | curl -sS --no-buffer "${endpoint}"`
-                + ` ${headerString}`
-                + (authHeader ? ` ${authHeader}` : "")
-                + ` --data @-`
-                + ` --write-out '\n__INIR_HTTP_STATUS__:${curlStatusToken}\n'`
-                + "\n"
-            
-            /* Send the request */
-            const scriptContent = requester.currentStrategy.finalizeScriptContent(scriptShebang + scriptFileSetupContent + scriptRequestContent)
-            const shellScriptPath = CF.FileUtils.trimFileProtocol(root.requestScriptFilePath)
-            requesterScriptFile.path = Qt.resolvedUrl(shellScriptPath)
-            requesterScriptFile.setText(scriptContent)
-            requester.command = baseCommand.concat([shellScriptPath]);
+            // Pass request data over stdin. The credential stays in the
+            // process environment, not argv, logs or a temporary script.
+            requester.requestPayload = JSON.stringify({
+                endpoint: endpoint,
+                auth: root.authenticationForModel(model, requester.currentStrategy),
+                headers: requestHeaders,
+                payload: data,
+                attachment: attachment
+            })
+            requester.stdinEnabled = true
             // Setting running=true from inside this Process's own onExited
             // handler is silently dropped — start on the next event-loop turn
             Qt.callLater(() => { requester.running = true; });
@@ -1469,6 +1442,7 @@ Singleton {
             }
         }
 
+        stderr: StdioCollector { id: requestError }
         onExited: (exitCode, exitStatus) => {
             const finishedMessage = requester.message;
             const result = requester.currentStrategy.onRequestFinished(finishedMessage);
@@ -1546,7 +1520,17 @@ Singleton {
                 finishedMessage.thinking = false
                 finishedMessage.done = true
             }
-            if (requester.httpStatus >= 400) root.saveChat("lastSession")
+            if (!requester.cancelled && exitCode !== 0 && requester.httpStatus < 400) {
+                const detail = String(requestError.text ?? "").trim()
+                const error = detail.length > 0 ? detail : "AI request failed"
+                finishedMessage.content = error
+                finishedMessage.rawContent = error
+                finishedMessage.role = root.interfaceRole
+                finishedMessage.requestFailed = true
+                finishedMessage.thinking = false
+                finishedMessage.done = true
+            }
+            if (requester.httpStatus >= 400 || finishedMessage.requestFailed) root.saveChat("lastSession")
         }
     }
 
@@ -1556,6 +1540,7 @@ Singleton {
     function stopRequest() {
         if (!requester.running) return;
         requester._restartQueued = false;
+        requester.cancelled = true;
         requester.signal(15);
     }
 
@@ -1681,7 +1666,14 @@ Singleton {
         property string shellCommand: ""
         property AiMessageData message
         property string baseMessageContent: ""
-        command: ["bash", "-c", shellCommand]
+        command: ["bash", "-s"]
+        stdinEnabled: true
+        onRunningChanged: if (!running) stdinEnabled = true
+        onStarted: {
+            commandExecutionProc.write(shellCommand)
+            commandExecutionProc.write("\n")
+            commandExecutionProc.stdinEnabled = false
+        }
         stdout: SplitParser {
             onRead: (output) => {
                 commandExecutionProc.message.functionResponse += output + "\n\n";
@@ -1833,7 +1825,7 @@ Singleton {
         const path = chatPathForName(chatName);
         // Held in the runtime dir while its Undo notice is up.
         const held = `${Quickshell.env("XDG_RUNTIME_DIR") || "/tmp"}/inir-undo/chat-${Date.now()}.json`;
-        chatFileOps.exec(["bash", "-c", 'mkdir -p -- "${2%/*}" && mv -- "$1" "$2"', "hold", path, held]);
+        chatFileOps.exec([Directories.inir, "__private-file", "hold", path, held]);
         Undo.offer(Translation.tr("Removed %1").arg(chatName.trim()),
             () => chatFileOps.exec(["mv", "-n", "--", held, path]),
             () => Quickshell.execDetached(["rm", "-f", "--", held]));

@@ -4,17 +4,21 @@ import Quickshell
 import qs.modules.common
 import qs.services
 
-// The active family's WidgetLook, or the plain one.
 Singleton {
     id: root
     FamilyPartLoader { id: provider; part: "widgetLook" }
     WidgetLook { id: plain }
     readonly property var look: provider.item ?? plain
-    // Whether a widget holding `held` (its own `look`) may draw what its family lays over it (a face, a plate): that
-    // look asks things only the family's answers, so it must be the family's, or the family has none. Asked of the
-    // widget's own copy, never of this singleton: a notice from here reached the face's loader before the widget's
-    // copy moved, and every face read the plain look and threw on a reload.
-    function holds(held: var): bool {
-        return Plugins.ready && (held !== plain || Plugins.part(Plugins.active, "widgetLook").length === 0)
+    readonly property string lender: DesktopWidgetDesign.faceDesigns.map(entry => String(entry.family ?? ""))
+        .find(family => family.length > 0 && family !== Plugins.active) ?? ""
+    FamilyPartLoader { id: lent; part: "widgetLook"; family: root.lender }
+    function lookOf(family: string): var { return family.length > 0 && family !== Plugins.active ? lent.item ?? plain : root.look }
+    function holds(held: var, family: string): bool {
+        if (!Plugins.ready) return false
+        const lending = family.length > 0 && family !== Plugins.active
+        const own = Plugins.part(lending ? family : Plugins.active, "widgetLook")
+        if (own.length === 0) return !lending && held === plain
+        const loader = lending ? lent : provider
+        return held !== plain && held === loader.item && loader.source === own
     }
 }

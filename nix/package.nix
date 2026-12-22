@@ -15,6 +15,7 @@ let
   inherit (pkgs) lib;
   prebuilt = import ./prebuilt.nix { inherit pkgs withWebEngine; };
   deps = import ./deps.nix { inherit pkgs; };
+  sddmTheme = import ./sddm-theme.nix { inherit pkgs; };
   version = lib.removeSuffix "\n" (builtins.readFile ../VERSION);
 
   # where qs-rs has no build the shell runs on nixpkgs' Quickshell, which finds its QML modules here
@@ -33,8 +34,7 @@ let
   };
   path = [ quickshell ] ++ lib.remove pkgs.quickshell deps.packages;
 
-  # the parts by <dest>/<version>, the layout setup links into ~/.local/share/inir (INIR_PREBUILT_STORE)
-  parts = lib.filter (part: part != null) [ prebuilt.qs-rs prebuilt.inir-accel ];
+  # a part by <dest>/<version>, the layout setup links into ~/.local/share/inir (INIR_PREBUILT_STORE)
   linkPart = part: ''
     for dir in ${part}/*/*; do
       mkdir -p "$store/$(basename "$(dirname "$dir")")"
@@ -61,8 +61,14 @@ pkgs.stdenvNoCC.mkDerivation {
     store="$out/lib/inir/prebuilt"
     mkdir -p "$payload" "$store" "$out/bin" "$out/share/applications" "$out/share/icons/hicolor/scalable/apps"
 
-    bash -c 'source sdata/lib/runtime-payload.sh && runtime_payload copy --root . --target "$1"' _ "$payload"
+    INIR_CLI=${lib.getExe prebuilt.inir-cli} bash -c 'source sdata/lib/runtime-payload.sh && runtime_payload copy --root . --target "$1"' _ "$payload"
     chmod +x "$payload/setup" "$payload/scripts/inir"
+
+    # the login theme whole, for systems that take it from the package; real files, and runtime-exclusions.json keeps
+    # them out of the person's copy
+    for dir in shapes fonts; do
+      cp -r --no-preserve=mode,ownership "${sddmTheme}/share/sddm/themes/ii-pixel/$dir" "$payload/dots/sddm/pixel/"
+    done
 
     jq -n --arg v ${lib.escapeShellArg version} --arg c ${lib.escapeShellArg commit} --arg h ${lib.escapeShellArg updateHint} '{
       version: $v, commit: $c, source: "nix",
@@ -70,7 +76,8 @@ pkgs.stdenvNoCC.mkDerivation {
       packageManager: "nix", packageName: "inir", packageUpdateHint: $h
     }' > "$payload/version.json"
 
-    ${lib.concatMapStrings linkPart parts}
+    ${lib.concatMapStrings linkPart prebuilt.parts}
+    ${lib.optionalString (prebuilt.inir-files != null) ''ln -s ${prebuilt.inir-files}/*/*/bin/inir-files "$out/bin/"''}
 
     # gsettings finds no schema on NixOS outside GNOME, and the shell's dark mode, icons and fonts reach GTK apps
     # through it: gsettings-desktop-schemas goes last in XDG_DATA_DIRS, so a desktop's own schemas still win

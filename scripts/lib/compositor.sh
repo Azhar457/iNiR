@@ -1,43 +1,6 @@
 # Which compositor runs this session, and the few facts scripts ask it for, on Niri and on Umbriel alike.
 # Source it; nothing runs on load.
 
-# niri, umbriel, hyprland or nothing. Umbriel first: a nested one inherits the outer NIRI_SOCKET.
-compositor_name() {
-    if [ -n "${UMBRIEL_SOCKET:-}" ] && [ -S "$UMBRIEL_SOCKET" ] && command -v umbriel >/dev/null 2>&1; then
-        echo umbriel
-    elif [ -n "${NIRI_SOCKET:-}" ] && command -v niri >/dev/null 2>&1; then
-        echo niri
-    elif [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
-        echo hyprland
-    fi
-}
-
-# The output the pointer and keyboard are on, by its connector name (DP-1).
-compositor_focused_output() {
-    case "$(compositor_name)" in
-        umbriel) umbriel outputs --json 2>/dev/null | jq -r 'map(select(.focused))[0].name // ""' ;;
-        niri) niri msg -j focused-output 2>/dev/null | jq -r '.name // ""' ;;
-        hyprland) hyprctl monitors -j 2>/dev/null | jq -r 'map(select(.focused))[0].name // ""' ;;
-    esac
-}
-
-# First and last workspace index of an output, as "FIRST LAST".
-compositor_workspace_range() {
-    local output="$1"
-    case "$(compositor_name)" in
-        umbriel) umbriel workspaces --json 2>/dev/null | jq -r --arg o "$output" '[.[] | select(.output == $o) | .index] | sort | "\(first // "") \(last // "")"' ;;
-        niri) niri msg -j workspaces 2>/dev/null | jq -r --arg o "$output" '[.[] | select(.output == $o) | .idx] | sort | "\(first // "") \(last // "")"' ;;
-    esac
-}
-
-# The widest current mode across outputs, as WIDTHxHEIGHT.
-compositor_max_resolution() {
-    case "$(compositor_name)" in
-        umbriel) umbriel outputs --json 2>/dev/null | jq -r '[.[] | .modes[]? | select(.current)] | max_by(.width * .height) // empty | "\(.width)x\(.height)"' ;;
-        niri) niri msg -j outputs 2>/dev/null | jq -r '[.[] | .current_mode as $c | .modes[$c]? // empty] | max_by(.width * .height) // empty | "\(.width)x\(.height)"' ;;
-    esac
-}
-
 # ── Which compositors iNiR sets itself up on ──────────────────────────────────────────────────────────────────────
 # The person's pick, the file "compositor" in iNiR's config dir: "niri" (Umbriel is left as it is: no config,
 # the shell does not start there), "umbriel" or "both". No file means nobody asked (an update from v2.33, an
@@ -53,51 +16,143 @@ compositor_choice_file() {
 }
 
 compositor_choice() {
-    local v; v="$(head -n1 "$(compositor_choice_file)" 2>/dev/null | tr -d '[:space:]')"
-    case "$v" in niri|umbriel|both) echo "$v" ;; esac
+    _compositor_native compositor-policy choice "$(dirname "$(compositor_choice_file)")"
 }
 
 compositor_set_choice() {
-    case "$1" in niri|umbriel|both) ;; *) return 2 ;; esac
-    local f; f="$(compositor_choice_file)"
-    mkdir -p "$(dirname "$f")" && printf '%s\n' "$1" > "$f"
+    case "$1" in niri|umbriel|both|jay|hyprland) ;; *) return 2 ;; esac
+    _compositor_native compositor-policy choose "$(dirname "$(compositor_choice_file)")" "$1"
 }
 
 # Whether iNiR may set itself up on Umbriel (config, colours, the shell at login).
-compositor_umbriel_wanted() { [[ "$(compositor_choice)" != niri ]]; }
+compositor_umbriel_wanted() { case "$(compositor_choice)" in niri|jay|hyprland) return 1 ;; *) return 0 ;; esac; }
 
-# The units inir.service is wired under, one per line: both compositors as soon as either is installed (one added
-# later starts the shell too), only Niri's when the person picked Niri alone. Nothing when neither is installed.
+compositor_hyprland_supported() {
+    local version major minor
+    version="$(Hyprland --version 2>/dev/null | head -1)" || return 1
+    [[ "$version" =~ Hyprland[[:space:]]+([0-9]+)\.([0-9]+) ]] || return 1
+    major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+    (( major > 0 || minor >= 55 ))
+}
+
+_compositor_payload() { (cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd); }
+
+# _compositor_run WORDS: a command of the inir binary about this tree, not the installed one
+_compositor_run() (
+    declare -F inir_cli_run >/dev/null || source "$(_compositor_payload)/sdata/lib/native-cli.sh" || return 1
+    INIR_RUNTIME_DIR="$(_compositor_payload)"
+    export INIR_RUNTIME_DIR
+    inir_cli_run "$@"
+)
+
+_compositor_native() (
+    if ! declare -F inir_native_cli >/dev/null; then
+        source "$(dirname "${BASH_SOURCE[0]}")/../../sdata/lib/native-cli.sh" || return 1
+    fi
+    SKIP_ALLDEPS="${SKIP_ALLDEPS:-false}" USE_ELEVATE="${USE_ELEVATE:-false}" \
+        inir_native_cli "$@"
+)
+
+_compositor_native_package() (
+    local payload
+    payload="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || return 1
+    _compositor_native compositor-package install "$payload" "$1"
+)
+
+compositor_install_hyprland_package() {
+    _compositor_native_package hyprland
+}
+
+compositor_install_jay_package() {
+    _compositor_native_package jay
+}
+
+compositor_jay_config_path() {
+    _compositor_native compositor-policy jay-path
+}
+
+compositor_install_jay_config() {
+    local src="$1" dest="${2:-$(compositor_jay_config_path)}"
+    [[ -f "$src/config.toml" && "$dest" == /* ]] || return 1
+    COMPOSITOR_CONFIG_RESULT="$(_compositor_native compositor-policy install-jay "$(realpath "$src")" "$dest")" && [[ -n "$COMPOSITOR_CONFIG_RESULT" ]]
+}
+
+compositor_hyprland_off_file() { printf '%s/hyprland-off\n' "$(dirname "$(compositor_choice_file)")"; }
+compositor_hyprland_wanted() {
+    _compositor_native compositor-policy hyprland-wanted "$(dirname "$(compositor_choice_file)")" "${XDG_CONFIG_HOME:-$HOME/.config}"
+}
+
+compositor_enable_hyprland() {
+    _compositor_native compositor-policy hyprland-enable "$(dirname "$(compositor_choice_file)")"
+}
+
+# The units inir.service is wired under, one per line: every compositor as soon as one is installed (one added later
+# starts the shell too), Umbriel's only when the person did not pick Niri alone. Nothing when none is installed.
 compositor_units() {
     local unit
-    for unit in niri.service umbriel.service; do
+    for unit in niri.service umbriel.service rin-session.target hyprland-session.target; do
         systemctl --user cat "$unit" &>/dev/null || continue
         echo niri.service
         compositor_umbriel_wanted && echo umbriel.service
+        systemctl --user cat rin-session.target &>/dev/null && echo rin-session.target
+        compositor_hyprland_wanted && echo hyprland-session.target
         return 0
     done
     return 1
 }
 
-# A session start under Umbriel: the first login with no config of their own gets iNiR's (the early port's one is
-# moved aside), and every login brings their Niri keys and keyboard along, so nothing has to be typed. Their own
-# config is never touched. Quiet; the launcher runs it beside the shell.
-compositor_umbriel_session_start() {
-    local src="$1" dest="${XDG_CONFIG_HOME:-$HOME/.config}/umbriel"
-    [[ "$(compositor_name)" == umbriel ]] && compositor_umbriel_wanted || return 0
-    case "$(compositor_umbriel_config_state "$dest")" in
-        foreign) return 0 ;;
-        none|old)
-            compositor_install_umbriel_config "$src" "$dest" || return 1
-            compositor_sync_umbriel_from_niri "$dest" || true
-            # Umbriel started on its built-in config: it loads and watches iNiR's from now on.
-            umbriel config-replace "$dest/config.toml" >/dev/null 2>&1 || true
-            # The colours file comes with the next theme change; write it now from the current colours.
-            local colors="${src%/defaults/umbriel}/scripts/colors/modules/15-umbriel.sh"
-            [[ -f "$colors" ]] && bash "$colors" >/dev/null 2>&1 || true
-            ;;
-        inir) compositor_sync_umbriel_from_niri "$dest" || true ;;
-    esac
+# niri, umbriel, hyprland or nothing. Umbriel first: a nested one inherits the outer NIRI_SOCKET.
+compositor_name() {
+    local desktop="${XDG_CURRENT_DESKTOP:-}"
+    local token
+    local -a desktops
+    IFS=: read -ra desktops <<< "${desktop,,}"
+    for token in "${desktops[@]}"; do
+        case "$token" in niri|umbriel|hyprland|jay|rin) echo "$token"; return 0 ;; esac
+    done
+    [[ -z "$desktop" ]] || return 0
+    if [ -n "${RIN_SOCKET:-}" ] && [ -S "$RIN_SOCKET" ] && command -v rin >/dev/null 2>&1; then
+        echo rin
+    elif [ -n "${UMBRIEL_SOCKET:-}" ] && [ -S "$UMBRIEL_SOCKET" ] && command -v umbriel >/dev/null 2>&1; then
+        echo umbriel
+    elif [ -n "${NIRI_SOCKET:-}" ] && command -v niri >/dev/null 2>&1; then
+        echo niri
+    elif [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && command -v hyprctl >/dev/null 2>&1; then
+        echo hyprland
+    fi
+}
+
+# A session start under Rin: iNiR's keys, hot corner and default window rules live in their own files in Rin's
+# binds.d and rules.d, brought up to date on every login (Rin reloads them live). The person's overrides go in later
+# files, such as 90-user.toml, which win. A README beside them says which file does what.
+compositor_rin_session_start() {
+    [[ "$(compositor_name)" == rin ]] || return 0
+    local base="${XDG_CONFIG_HOME:-$HOME/.config}/rin"
+    local src dest name
+    for pair in "binds.d:70-inir.toml" "rules.d:30-inir.toml" ".:README.md"; do
+        dest="$base/${pair%%:*}"
+        name="${pair#*:}"
+        src="$1/${pair%%:*}/$name"
+        [[ -f "$src" ]] || continue
+        cmp -s "$src" "$dest/$name" && continue
+        # written beside it and renamed: Rin never reads half a file
+        mkdir -p "$dest" && install -m 644 "$src" "$dest/.${name}.part" && mv -f "$dest/.${name}.part" "$dest/$name"
+    done
+    # Rin's title bars, outlines, switcher and overview take the current theme now, not at the next theme change.
+    local root_dir="${1%/defaults/rin}"
+    local colors="$root_dir/scripts/lib/apply-targets.sh"
+    [[ -f "$colors" ]] && bash "$colors" rin >/dev/null 2>&1 || true
+    # Keep clipboard history populated on Rin just as Niri and Umbriel startup configs do.
+    if command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1; then
+        if ! pgrep -u "$USER" -f 'wl-paste.*clipboard-store' >/dev/null 2>&1; then
+            systemd-run --user --quiet --unit="inir-cliphist-text" --collect --service-type=simple \
+                wl-paste --no-newline --type text --watch "$root_dir/scripts/lib/accel-run" clipboard-store >/dev/null 2>&1 || true
+        fi
+        if ! pgrep -u "$USER" -f 'wl-paste.*(__clipboard-image-store|clipboard-image-store.sh)' >/dev/null 2>&1; then
+            systemd-run --user --quiet --unit="inir-cliphist-image" --collect --service-type=simple \
+                wl-paste --type image --watch inir __clipboard-image-store >/dev/null 2>&1 || true
+        fi
+    fi
 }
 
 # ── Umbriel's config ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -110,95 +165,35 @@ compositor_umbriel_session_start() {
 # Sets COMPOSITOR_CONFIG_RESULT (installed | replaced | updated | current | foreign), COMPOSITOR_CONFIG_KEPT (files
 # kept) and COMPOSITOR_CONFIG_BACKUP (where a replaced config went).
 compositor_umbriel_config_state() {
-    local conf="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}/config.toml"
-    if [[ ! -f "$conf" ]]; then echo none
-    elif grep -q '^# iNiR — Umbriel configuration' "$conf"; then echo inir
-    elif grep -q '^# iNiR defaults for Umbriel' "$conf"; then echo old
-    else echo foreign
-    fi
+    _compositor_native compositor-policy state umbriel "${1:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}"
 }
 
 compositor_install_umbriel_config() {
-    local src="$1" dest="${2:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}"
-    local sums="$dest/.inir-sums" rel want have recorded new_sums="" changed=false fresh=false replaced=false
-    COMPOSITOR_CONFIG_RESULT="" COMPOSITOR_CONFIG_KEPT="" COMPOSITOR_CONFIG_BACKUP=""
-    [[ -f "$src/config.toml" ]] || return 1
-    case "$(compositor_umbriel_config_state "$dest")" in
-        foreign) COMPOSITOR_CONFIG_RESULT=foreign; return 0 ;;
-        old)
-            COMPOSITOR_CONFIG_BACKUP="$dest.inir-old-$(date +%Y%m%d-%H%M%S)"
-            mv "$dest" "$COMPOSITOR_CONFIG_BACKUP" || return 1
-            replaced=true ;;
-    esac
-    [[ -f "$dest/config.toml" ]] || fresh=true
-    mkdir -p "$dest/config.d" || return 1
-    while IFS= read -r rel; do
-        want=$(sha256sum < "$src/$rel" | cut -d' ' -f1)
-        if [[ -f "$dest/$rel" ]]; then
-            have=$(sha256sum < "$dest/$rel" | cut -d' ' -f1)
-            if [[ "$have" == "$want" ]]; then
-                new_sums+="$want $rel"$'\n'
-                continue
-            fi
-            recorded=$(awk -v f="$rel" '$2 == f { print $1 }' "$sums" 2>/dev/null)
-            if [[ "$have" != "$recorded" ]]; then
-                COMPOSITOR_CONFIG_KEPT+="${COMPOSITOR_CONFIG_KEPT:+ }$rel"
-                [[ -n "$recorded" ]] && new_sums+="$recorded $rel"$'\n'
-                continue
-            fi
-        fi
-        cp -f "$src/$rel" "$dest/$rel" || return 1
-        new_sums+="$want $rel"$'\n'
-        changed=true
-    done < <(cd "$src" && find config.toml config.d -type f -name '*.toml' ! -name '90-user-extra.toml' | sort)
-    if [[ ! -f "$dest/config.d/90-user-extra.toml" && -f "$src/config.d/90-user-extra.toml" ]]; then
-        cp "$src/config.d/90-user-extra.toml" "$dest/config.d/90-user-extra.toml" || return 1
-    fi
-    printf '%s' "$new_sums" > "$sums"
-    if $replaced; then COMPOSITOR_CONFIG_RESULT=replaced
-    elif $fresh; then COMPOSITOR_CONFIG_RESULT=installed
-    elif $changed; then COMPOSITOR_CONFIG_RESULT=updated
-    else COMPOSITOR_CONFIG_RESULT=current
-    fi
+    _compositor_install_config umbriel "$1" "${2:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}" ""
 }
 
-# Installs the Umbriel package where iNiR knows how: a distribution repository first (CachyOS ships it), then the
-# AUR. Elsewhere it prints where Umbriel's own guide is and fails.
+compositor_install_hyprland_config() {
+    _compositor_install_config hyprland "$1" "${2:-${XDG_CONFIG_HOME:-$HOME/.config}/hypr}" "${3:-}"
+}
+
+# Writes MAIN and config.d/*.EXT from SRC into DEST by the rules above.
+_compositor_install_config() {
+    local output
+    local -a result
+    COMPOSITOR_CONFIG_RESULT="" COMPOSITOR_CONFIG_KEPT="" COMPOSITOR_CONFIG_BACKUP=""
+    output="$(_compositor_run __compositor-install "$@")" || return
+    mapfile -t result <<< "$output"
+    COMPOSITOR_CONFIG_RESULT="${result[0]:-}"
+    COMPOSITOR_CONFIG_KEPT="${result[1]:-}"
+    COMPOSITOR_CONFIG_BACKUP="${result[2]:-}"
+    [[ -n "$COMPOSITOR_CONFIG_RESULT" ]]
+}
+
+# Installs Umbriel and its screen-sharing portal where iNiR knows how: a distribution repository first (CachyOS ships
+# it), then the AUR; Terra on Fedora; Noctalia's APT repository on Debian and Ubuntu; AerynOS and Void, which don't
+# package it, build both (provider_umbriel). Elsewhere it prints where Umbriel's own guide is and fails.
 compositor_install_umbriel_package() {
-    command -v umbriel >/dev/null 2>&1 && umbriel --version >/dev/null 2>&1 && return 0
-    local guide="https://docs.noctalia.dev/umbriel/installation/"
-    if command -v pacman >/dev/null 2>&1; then
-        local pkgs=(umbriel)
-        if pacman -Si umbriel >/dev/null 2>&1; then
-            pacman -Si xdg-desktop-portal-umbriel >/dev/null 2>&1 && pkgs+=(xdg-desktop-portal-umbriel)
-            # A broken umbriel-git (a library it was built against is gone) is replaced, not kept beside it.
-            sudo pacman -S --needed "${pkgs[@]}" && return 0
-            return 1
-        fi
-        local helper
-        for helper in paru yay; do
-            if command -v "$helper" >/dev/null 2>&1; then
-                "$helper" -S --needed umbriel-git && return 0
-                return 1
-            fi
-        done
-        echo "Umbriel is in the AUR (umbriel-git); install paru or yay, or see $guide" >&2
-        return 1
-    fi
-    if command -v dnf >/dev/null 2>&1; then
-        # Umbriel's Fedora builds live in Terra (Fyra Labs); added the way Terra's docs say, its key checked
-        if ! dnf repolist 2>/dev/null | grep -qi terra; then
-            echo "Umbriel comes from Terra, Fyra Labs' repository: adding it" >&2
-            sudo dnf install -y --repofrompath 'terra,https://repos.fyralabs.com/terra$releasever' \
-                --setopt='terra.gpgkey=https://repos.fyralabs.com/terra$releasever/key.asc' terra-release \
-                || { echo "Could not add Terra; see $guide" >&2; return 1; }
-        fi
-        sudo dnf install -y umbriel-nightly && return 0
-        return 1
-    fi
-    echo "Install Umbriel the way its guide says for your distribution: $guide" >&2
-    echo "Then run: inir compositor add umbriel" >&2
-    return 1
+    _compositor_native_package umbriel
 }
 
 # ── Niri → Umbriel ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -206,49 +201,9 @@ compositor_install_umbriel_package() {
 # own defaults give for the same key), the keys they removed from iNiR's defaults, keyboard layout and repeat.
 # Writes config.d/60-from-niri.toml (iNiR's config includes it, 90-user-extra still wins). Needs inir-accel and jq.
 compositor_sync_umbriel_from_niri() {
-    local dest="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}"
-    local lib; lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    local repo="${lib%/scripts/lib}" niri_dir="${XDG_CONFIG_HOME:-$HOME/.config}/niri"
-    local binds out="$dest/config.d/60-from-niri.toml" input_file
-    [[ -d "$dest/config.d" ]] || return 1
-    command -v jq >/dev/null 2>&1 || return 1
-    binds="$("$lib/accel-run" niri-config get-binds 2>/dev/null)" || return 1
-    input_file="$niri_dir/config.d/10-input-and-cursor.kdl"; [[ -f "$input_file" ]] || input_file="$niri_dir/config.kdl"
-    jq -nr --argjson user "$binds" \
-        --rawfile niriDef "$repo/defaults/niri/config.d/70-binds.kdl" \
-        --rawfile umbDef "$repo/defaults/umbriel/config.d/70-binds.toml" \
-        --rawfile input "$(readlink -f "$input_file" 2>/dev/null || echo /dev/null)" '
-      def words: [scan("\"((?:[^\"\\\\]|\\\\.)*)\"") | .[0]];
-      def combo: gsub("WheelScroll"; "Wheel");
-      def norm: gsub("\\s+"; " ") | sub("^ "; "") | sub(" ?;?$"; "");
-      def shq: if test("^[A-Za-z0-9_./:@%+=,-]+$") then . else "\u0027" + gsub("\u0027"; "\u0027\\\\\u0027\u0027") + "\u0027" end;
-      def tq: "\"" + (gsub("\\\\"; "\\\\\\\\") | gsub("\""; "\\\"")) + "\"";
-      ($niriDef | split("\n") | map(select(test("^\\s*//") | not)
-        | capture("^\\s*(?<k>[A-Za-z0-9_+]+)[^{]*\\{\\s*(?<a>[^}]*?)\\s*\\}") // empty
-        | {key: (.k | combo), value: (.a | norm)}) | from_entries) as $nd
-      | ($umbDef | split("\n") | map(capture("^\"(?<k>[^\"]+)\"\\s*=\\s*(?<v>.+)$") // empty
-        | .v as $v | {key: .k, value: (($v | capture("^\"(?<a>(?:[^\"\\\\]|\\\\.)*)\"")) // ($v | capture("action\\s*=\\s*\"(?<a>(?:[^\"\\\\]|\\\\.)*)\"")) // {a: null}).a})
-        | from_entries) as $ud
-      | ([$nd | to_entries[] | select($ud[.key] != null) | {key: .value, value: $ud[.key]}] | from_entries) as $map
-      | ($user.binds | map(select(.commented | not) | .key_combo |= combo)) as $ub
-      | ($ub | map(.key_combo) ) as $have
-      | [ $ub[] | (.action | norm) as $a
-          | (if ($a | startswith("spawn-sh ")) then "spawn " + ($a | words | .[0])
-             elif ($a | startswith("spawn ")) then "spawn " + ($a | words | map(shq) | join(" "))
-             else $map[$a] end) as $u
-          | select($u != null and $u != $ud[.key_combo])
-          | [(.options | test("repeat=false")), (.options | test("allow-when-locked=true"))] as $o
-          | "\(.key_combo | tq) = " + (if ($o | any) then "{ action = \($u | tq)" + (if $o[0] then ", repeat = false" else "" end)
-              + (if $o[1] then ", allow_when_locked = true" else "" end) + " }" else ($u | tq) end)
-          | if test("Wheel") then sub("\"(?<a>[^\"]+)\"$"; "{ action = \"\(.a)\", cooldown_ms = 150 }") else . end ] as $lines
-      | [ $nd | keys[] | select(($have | index(.)) == null and $ud[.] != null) | "\(tq) = \"\"" ] as $gone
-      | ($input | [scan("(?m)^\\s*(layout|variant|options)\\s+\"([^\"]*)\"")] | map({key: .[0], value: .[1]}) | from_entries) as $xkb
-      | ($input | [scan("(?m)^\\s*(repeat-delay|repeat-rate)\\s+([0-9]+)")] | map({key: (.[0] | gsub("-"; "_")), value: .[1]}) | from_entries) as $rep
-      | ["# Written by iNiR from your Niri config (inir compositor sync): the same keys and keyboard on Umbriel.",
-         "# Edits here are lost on the next sync; your own changes go in 90-user-extra.toml.", "", "[keybinds]"]
-        + $lines + (if ($gone | length) > 0 then ["", "# Keys you removed from iNiR'"'"'s Niri defaults."] + $gone else [] end)
-        + ["", "[input.keyboard]"] + ($xkb | to_entries | map("\(.key) = \(.value | tq)"))
-        + ($rep | to_entries | map("\(.key) = \(.value)"))
-      | .[]' > "$out.tmp" || { rm -f "$out.tmp"; return 1; }
-    mv -f "$out.tmp" "$out"
+    _compositor_run __compositor-sync umbriel "$(_compositor_payload)" "${1:-${XDG_CONFIG_HOME:-$HOME/.config}/umbriel}"
+}
+
+compositor_sync_hyprland_from_niri() {
+    _compositor_run __compositor-sync hyprland "$(_compositor_payload)" "${1:-${XDG_CONFIG_HOME:-$HOME/.config}/hypr}"
 }

@@ -33,6 +33,9 @@ Some things are easier to change where they sit.
   background key on the widget's capsule turns its plate on and off, and it's the same setting as the Look page.
 - Waffle: **Waffle Settings › Shell Layout** places the taskbar.
 
+For the **Editorial** widget, edit the title, caption and footer in **Widget**. In iRiS, open **Look** and press
+**Choose** next to a text colour to open the colour picker. **Automatic** restores the original colour.
+
 While you drag anything (a widget, a window in the overview, a row in a Settings editor), **Esc** puts it back where
 it was and saves nothing. Long lists scroll by themselves when you hold a row near their top or bottom edge.
 
@@ -40,9 +43,9 @@ Shortcuts to apps, files and links live on the desktop too: [Desktop items](DESK
 
 ## The whole look
 
-- **Super+Shift+W** switches the family: Material, Waffle or iRiS. See [Panel families](PANEL_FAMILIES.md).
-- Material: **Settings › Themes › Global Style** has nine styles: Material, Cards, Aurora, Inir, Angel, Regalia, ZZZ,
-  Cookie Shapes and [Editorial](EDITORIAL_STYLE.md).
+- **Super+Shift+W** switches the family: Material, Waffle, iRiS or NiHiL. See [Panel families](PANEL_FAMILIES.md).
+- Material: **Settings › Themes › Global Style** has ten styles: Material, Cards, Aurora, Liquid, Inir, Angel, Regalia,
+  ZZZ, Cookie and [Editorial](EDITORIAL_STYLE.md).
 - Waffle: **Waffle Settings › Themes › Global Style** takes the same styles' colours and type and keeps Waffle's
   layouts.
 - iRiS: **iRiS Settings › Style › Themes** holds curated looks for the whole family. **Save current** keeps the look you
@@ -59,10 +62,16 @@ build your own, and choose which apps follow: terminals, browsers, Discord, Spot
 **Ctrl+Alt+T** opens the wallpaper picker. Rotation, one wallpaper per monitor, videos and the overview backdrop are on
 [Wallpaper](WALLPAPER.md).
 
+**Glyph** draws the wallpaper, a word or a built-in subject as characters. It starts off; turn it on in the wallpaper
+picker or the family's wallpaper settings. **Breeze** animates it over pictures and live video. Pointer glyphs, which
+follow the pointer over artwork, galleries, the lock screen, Settings and the desktop, also start off and have a switch
+for each of those surfaces. **Dust** makes album covers and pictures break apart under the pointer; it is off by
+default.
+
 ## More from the Hub
 
 Widgets, colour themes, iRiS themes and web apps made by people who use iNiR, one click to install and one to remove.
-The three families come from there too. See [Hub](HUB.md).
+The four families come from there too. See [Hub](HUB.md).
 
 ## Your own shortcuts
 
@@ -77,14 +86,14 @@ shortcut that ships: [Keybinds](https://inir.space/docs/keybinds/).
 
 ## Displays, input and windows
 
-Niri or Umbriel draws the windows; iNiR gives it a Settings page. **Settings › Compositor** sets monitors, resolution, scale,
+Niri, Umbriel or Hyprland draws the windows; iNiR gives it a Settings page. **Settings › Compositor** sets monitors, resolution, scale,
 keyboard, touchpad, mouse, gaps, borders and window rules. See [Compositors](COMPOSITORS.md).
 
 ## The files underneath
 
 - `~/.config/inir/config.json` holds every setting. Settings writes it for you, and the shell reloads when the file
   changes, so an edit by hand shows at once.
-- `~/.config/niri/config.d/` holds Niri's settings, one file per area; `~/.config/umbriel/` holds Umbriel's. See
+- `~/.config/niri/config.d/` holds Niri's settings, one file per area; `~/.config/umbriel/` holds Umbriel's; `~/.config/hypr/` holds Hyprland's. See
   [Compositors](COMPOSITORS.md).
 
 ## Commands and scripts
